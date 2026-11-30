@@ -611,13 +611,12 @@ async fn collect_pending_actions(
                         .payload
                         .get("target_ips")
                         .and_then(Value::as_array)
-                        .map(|arr| {
+                        .map_or_default(|arr| {
                             arr.iter()
                                 .filter_map(Value::as_str)
                                 .map(str::to_owned)
                                 .collect()
-                        })
-                        .unwrap_or_default();
+                        });
                     actions.push(ReportAckAction::KickUser {
                         command_id: cmd.id,
                         proxy_username: username.to_owned(),

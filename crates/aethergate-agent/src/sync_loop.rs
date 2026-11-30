@@ -235,7 +235,7 @@ fn build_user_presence(snap: &ConnectionSnapshot) -> Vec<UserPresenceReport> {
             let mut active_ips: Vec<UserActiveIp> = snap
                 .per_user_ips
                 .get(proxy_username)
-                .map(|ip_map| {
+                .map_or_default(|ip_map| {
                     ip_map
                         .iter()
                         .map(|(ip, &connections)| UserActiveIp {
@@ -243,8 +243,7 @@ fn build_user_presence(snap: &ConnectionSnapshot) -> Vec<UserPresenceReport> {
                             connections,
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             active_ips.sort_by(|a, b| a.ip.cmp(&b.ip));
             UserPresenceReport {
                 proxy_username: proxy_username.clone(),

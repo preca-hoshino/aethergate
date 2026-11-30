@@ -1981,8 +1981,7 @@ pub async fn kick_user_connections(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| vec![s.to_owned()])
-        .unwrap_or_default();
+        .map_or_default(|s| vec![s.to_owned()]);
 
     for &nid in &node_ids {
         let cmd_id = Uuid::new_v4();
