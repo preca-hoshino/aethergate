@@ -76,7 +76,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/users/{id}",
-            get(panel::get_user_detail).patch(panel::update_user),
+            get(panel::get_user_detail)
+                .patch(panel::update_user)
+                .delete(panel::delete_user),
         )
         .route("/users/{id}/approve", post(panel::approve_user))
         .route("/users/{id}/grants", put(panel::replace_user_grants))

@@ -1,7 +1,21 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { ArrowLeftRight, Ban, CheckCircle2, Copy, KeyRound, Plus, ShieldCheck, User, UserX } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  Ban,
+  CheckCircle2,
+  Copy,
+  MoreVertical,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  User,
+  UserX,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
@@ -21,6 +35,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -38,10 +59,14 @@ export function UsersPage() {
   const month = currentStatMonth()
   const queryClient = useQueryClient()
 
-  const [grantUserId, setGrantUserId] = useState<string | null>(null)
+  const [editTarget, setEditTarget] = useState<UserSummary | null>(null)
+  const [editDisplayName, setEditDisplayName] = useState('')
+  const [editAccountType, setEditAccountType] = useState<'user' | 'relay'>('user')
+  const [editDetailLoaded, setEditDetailLoaded] = useState(false)
   const [nodeIds, setNodeIds] = useState<string[]>([])
   const [groupIds, setGroupIds] = useState<string[]>([])
   const [kickTarget, setKickTarget] = useState<UserSummary | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<UserSummary | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [displayName, setDisplayName] = useState('')
@@ -67,41 +92,54 @@ export function UsersPage() {
     queryFn: () => api.get<NodeGroup[]>('/api/v1/node-groups'),
   })
 
-  const openGrantsModal = async (userId: string) => {
-    setGrantUserId(userId)
+  const openEditModal = async (u: UserSummary) => {
+    setEditTarget(u)
+    setEditDisplayName(u.display_name)
+    setEditAccountType(u.account_type)
+    setEditDetailLoaded(false)
+    setNodeIds([])
+    setGroupIds([])
     try {
-      const detail = await api.get<UserDetail>(`/api/v1/users/${userId}`)
+      const detail = await api.get<UserDetail>(`/api/v1/users/${u.id}`)
+      setEditDisplayName(detail.display_name)
+      setEditAccountType(detail.account_type)
       setNodeIds(detail.node_ids)
       setGroupIds(detail.group_ids)
-    } catch {
-      setNodeIds([])
-      setGroupIds([])
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setEditDetailLoaded(true)
     }
   }
 
-  const approveMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/api/v1/users/${id}/approve`, {
-        node_ids: nodeIds,
-        group_ids: groupIds,
-      }),
-    onSuccess: () => {
-      setGrantUserId(null)
-      void queryClient.invalidateQueries({ queryKey: ['users'] })
-      toast.success(t('users.toasts.approved'))
+  const saveEditMutation = useMutation({
+    mutationFn: async (target: UserSummary) => {
+      const trimmedName = editDisplayName.trim()
+      if (trimmedName !== target.display_name || editAccountType !== target.account_type) {
+        await api.patch(`/api/v1/users/${target.id}`, {
+          display_name: trimmedName,
+          account_type: editAccountType,
+        })
+      }
+      if (!target.proxy_enabled) {
+        await api.post(`/api/v1/users/${target.id}/approve`, {
+          node_ids: nodeIds,
+          group_ids: groupIds,
+        })
+      } else {
+        await api.put(`/api/v1/users/${target.id}/grants`, {
+          node_ids: nodeIds,
+          group_ids: groupIds,
+        })
+      }
     },
-    onError: (err: Error) => {
-      toast.error(err.message)
-    },
-  })
-
-  const saveGrantsMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.put(`/api/v1/users/${id}/grants`, { node_ids: nodeIds, group_ids: groupIds }),
-    onSuccess: () => {
-      setGrantUserId(null)
+    onSuccess: (_data, target) => {
+      setEditTarget(null)
       void queryClient.invalidateQueries({ queryKey: ['users'] })
-      toast.success(t('users.toasts.grantsUpdated'))
+      void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      toast.success(target.proxy_enabled ? t('users.toasts.grantsUpdated') : t('users.toasts.approved'))
     },
     onError: (err: Error) => {
       toast.error(err.message)
@@ -153,6 +191,21 @@ export function UsersPage() {
     },
   })
 
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/api/v1/users/${id}`),
+    onSuccess: () => {
+      setDeleteTarget(null)
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      toast.success(t('users.toasts.deleted'))
+    },
+    onError: (err: Error) => {
+      toast.error(err.message)
+    },
+  })
+
   const createUserMutation = useMutation({
     mutationFn: () =>
       api.post<CreatedUserResult>('/api/v1/users', {
@@ -181,6 +234,14 @@ export function UsersPage() {
   const columns = useMemo<ColumnDef<UserSummary>[]>(
     () => [
       {
+        accessorKey: 'proxy_username',
+        meta: { label: t('users.columns.proxyUsername') },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title={t('users.columns.proxyUsername')} />
+        ),
+        cell: ({ row }) => <span className="font-mono text-xs">{row.original.proxy_username}</span>,
+      },
+      {
         id: 'user',
         accessorFn: (row) => `${row.display_name} ${row.email ?? ''}`,
         meta: { label: t('users.columns.user') },
@@ -202,14 +263,6 @@ export function UsersPage() {
             </div>
           )
         },
-      },
-      {
-        accessorKey: 'proxy_username',
-        meta: { label: t('users.columns.proxyUsername') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('users.columns.proxyUsername')} />
-        ),
-        cell: ({ row }) => <span className="font-mono text-xs">{row.original.proxy_username}</span>,
       },
       {
         accessorKey: 'account_type',
@@ -280,11 +333,25 @@ export function UsersPage() {
         header: ({ column }) => (
           <DataTableColumnHeader column={column} title={t('users.columns.monthTraffic')} />
         ),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs">
-            {formatBytes(row.original.month_uplink_bytes + row.original.month_downlink_bytes)}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const up = row.original.month_uplink_bytes
+          const down = row.original.month_downlink_bytes
+          return (
+            <div className="flex items-center gap-2.5 font-mono text-xs whitespace-nowrap">
+              <span className="font-medium">{formatBytes(up + down)}</span>
+              <div className="text-muted-foreground flex flex-col gap-0.5 text-[11px] leading-none">
+                <span className="inline-flex items-center gap-0.5" title={t('dataBoard.metrics.uplink')}>
+                  <ArrowUp className="size-3 text-emerald-600 dark:text-emerald-400" />
+                  {formatBytes(up)}
+                </span>
+                <span className="inline-flex items-center gap-0.5" title={t('dataBoard.metrics.downlink')}>
+                  <ArrowDown className="size-3 text-sky-600 dark:text-sky-400" />
+                  {formatBytes(down)}
+                </span>
+              </div>
+            </div>
+          )
+        },
       },
       {
         id: 'actions',
@@ -293,43 +360,60 @@ export function UsersPage() {
         cell: ({ row }) => {
           const u = row.original
           return (
-            <div className="flex justify-end gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void openGrantsModal(u.id)
-                }}
-              >
-                <KeyRound className="size-3.5" />
-                <span>{u.proxy_enabled ? t('users.actions.grants') : t('users.actions.approve')}</span>
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                title={u.proxy_enabled ? t('users.actions.revokeProxy') : t('users.actions.enableProxy')}
-                aria-label={u.proxy_enabled ? t('users.actions.revokeProxy') : t('users.actions.enableProxy')}
-                onClick={() => {
-                  toggleProxyMutation.mutate({ id: u.id, proxy_enabled: !u.proxy_enabled })
-                }}
-              >
-                {u.proxy_enabled ? (
-                  <Ban className="size-4 text-amber-600 dark:text-amber-400" />
-                ) : (
-                  <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
-                )}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                title={t('users.actions.kickConnections')}
-                aria-label={t('users.actions.kickConnections')}
-                onClick={() => {
-                  setKickTarget(u)
-                }}
-              >
-                <UserX className="text-destructive size-4" />
-              </Button>
+            <div className="flex justify-end">
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" aria-label={t('common.actions')}>
+                    <MoreVertical className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-36">
+                  <DropdownMenuItem
+                    disabled={toggleProxyMutation.isPending && toggleProxyMutation.variables.id === u.id}
+                    onClick={() => {
+                      toggleProxyMutation.mutate({ id: u.id, proxy_enabled: !u.proxy_enabled })
+                    }}
+                  >
+                    {u.proxy_enabled ? (
+                      <>
+                        <Ban className="size-4 text-amber-600 dark:text-amber-400" />
+                        <span>{t('users.actions.disable')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        <span>{t('users.actions.enable')}</span>
+                      </>
+                    )}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      void openEditModal(u)
+                    }}
+                  >
+                    <Pencil className="size-4" />
+                    <span>{t('users.actions.edit')}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setKickTarget(u)
+                    }}
+                  >
+                    <UserX className="size-4" />
+                    <span>{t('users.actions.kick')}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => {
+                      setDeleteTarget(u)
+                    }}
+                  >
+                    <Trash2 className="size-4" />
+                    <span>{t('users.actions.delete')}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           )
         },
@@ -359,8 +443,6 @@ export function UsersPage() {
     ],
     [t],
   )
-
-  const editingUser = users.find((u) => u.id === grantUserId) ?? null
 
   return (
     <div className="space-y-6">
@@ -394,113 +476,140 @@ export function UsersPage() {
         filters={filters}
       />
 
-      {/* Node Grants / Approval Dialog */}
+      {/* Edit User & Node Grants Dialog */}
       <Dialog
-        open={grantUserId !== null}
+        open={editTarget !== null}
         onOpenChange={(o) => {
           if (!o) {
-            setGrantUserId(null)
+            setEditTarget(null)
           }
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ShieldCheck className="size-4" />
               <span>
-                {editingUser?.proxy_enabled ? t('users.grantsDialog.editTitle') : t('users.grantsDialog.approveTitle')}
+                {editTarget?.proxy_enabled ? t('users.grantsDialog.editTitle') : t('users.grantsDialog.approveTitle')}
               </span>
             </DialogTitle>
             <DialogDescription>
-              {editingUser?.display_name} ({editingUser?.proxy_username})
+              {editTarget?.proxy_username}
+              {editTarget?.email ? ` · ${editTarget.email}` : ''}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
-            <div className="space-y-2">
-              <div className="text-muted-foreground text-xs font-medium uppercase">
-                {t('users.grantsDialog.directNodes')}
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="space-y-1">
+                <Label>{t('users.grantsDialog.displayName')}</Label>
+                <Input
+                  value={editDisplayName}
+                  onChange={(e) => {
+                    setEditDisplayName(e.target.value)
+                  }}
+                />
               </div>
-              <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border p-2">
-                {nodes.length === 0 ? (
-                  <div className="text-muted-foreground py-2 text-center text-xs">
-                    {t('users.grantsDialog.noNodes')}
-                  </div>
-                ) : (
-                  nodes.map((n) => (
-                    <label key={n.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        checked={nodeIds.includes(n.id)}
-                        onCheckedChange={(checked) => {
-                          setNodeIds((prev) =>
-                            checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
-                          )
-                        }}
-                      />
-                      <span>{n.name}</span>
-                    </label>
-                  ))
-                )}
+              <div className="space-y-1">
+                <Label>{t('users.grantsDialog.accountType')}</Label>
+                <Select
+                  value={editAccountType}
+                  onValueChange={(v) => {
+                    setEditAccountType(v as 'user' | 'relay')
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="user">{t('users.accountTypes.user')}</SelectItem>
+                    <SelectItem value="relay">{t('users.accountTypes.relay')}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="text-muted-foreground text-xs font-medium uppercase">
-                {t('users.grantsDialog.nodeGroups')}
+            {!editDetailLoaded ? (
+              <div className="text-muted-foreground py-4 text-center text-xs">
+                {t('users.grantsDialog.loadingDetails')}
               </div>
-              <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border p-2">
-                {groups.length === 0 ? (
-                  <div className="text-muted-foreground py-2 text-center text-xs">
-                    {t('users.grantsDialog.noGroups')}
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <div className="text-muted-foreground text-xs font-medium uppercase">
+                    {t('users.grantsDialog.directNodes')}
                   </div>
-                ) : (
-                  groups.map((g) => (
-                    <label key={g.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        checked={groupIds.includes(g.id)}
-                        onCheckedChange={(checked) => {
-                          setGroupIds((prev) =>
-                            checked ? [...prev, g.id] : prev.filter((id) => id !== g.id),
-                          )
-                        }}
-                      />
-                      <span>{g.name}</span>
-                    </label>
-                  ))
-                )}
-              </div>
-            </div>
+                  <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border p-2">
+                    {nodes.length === 0 ? (
+                      <div className="text-muted-foreground py-2 text-center text-xs">
+                        {t('users.grantsDialog.noNodes')}
+                      </div>
+                    ) : (
+                      nodes.map((n) => (
+                        <label key={n.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={nodeIds.includes(n.id)}
+                            onCheckedChange={(checked) => {
+                              setNodeIds((prev) =>
+                                checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
+                              )
+                            }}
+                          />
+                          <span>{n.name}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-muted-foreground text-xs font-medium uppercase">
+                    {t('users.grantsDialog.nodeGroups')}
+                  </div>
+                  <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border p-2">
+                    {groups.length === 0 ? (
+                      <div className="text-muted-foreground py-2 text-center text-xs">
+                        {t('users.grantsDialog.noGroups')}
+                      </div>
+                    ) : (
+                      groups.map((g) => (
+                        <label key={g.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={groupIds.includes(g.id)}
+                            onCheckedChange={(checked) => {
+                              setGroupIds((prev) =>
+                                checked ? [...prev, g.id] : prev.filter((id) => id !== g.id),
+                              )
+                            }}
+                          />
+                          <span>{g.name}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           <DialogFooter>
             <Button
               variant="outline"
               onClick={() => {
-                setGrantUserId(null)
+                setEditTarget(null)
               }}
             >
               {t('common.cancel')}
             </Button>
-            {editingUser && !editingUser.proxy_enabled ? (
+            {editTarget && (
               <Button
-                disabled={approveMutation.isPending}
+                disabled={!editDetailLoaded || !editDisplayName.trim() || saveEditMutation.isPending}
                 onClick={() => {
-                  approveMutation.mutate(editingUser.id)
+                  saveEditMutation.mutate(editTarget)
                 }}
               >
-                {t('users.grantsDialog.approveBtn')}
+                {editTarget.proxy_enabled ? t('users.grantsDialog.saveBtn') : t('users.grantsDialog.approveBtn')}
               </Button>
-            ) : (
-              editingUser && (
-                <Button
-                  disabled={saveGrantsMutation.isPending}
-                  onClick={() => {
-                    saveGrantsMutation.mutate(editingUser.id)
-                  }}
-                >
-                  {t('users.grantsDialog.saveBtn')}
-                </Button>
-              )
             )}
           </DialogFooter>
         </DialogContent>
@@ -692,6 +801,24 @@ export function UsersPage() {
         handleConfirm={() => {
           if (kickTarget) {
             kickMutation.mutate(kickTarget.id)
+          }
+        }}
+      />
+
+      {/* Delete User Confirm */}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeleteTarget(null)
+        }}
+        title={t('users.deleteConfirmTitle', { name: deleteTarget?.display_name ?? '' })}
+        desc={t('users.deleteConfirmDesc')}
+        confirmText={t('users.deleteAction')}
+        destructive
+        isLoading={deleteMutation.isPending}
+        handleConfirm={() => {
+          if (deleteTarget) {
+            deleteMutation.mutate(deleteTarget.id)
           }
         }}
       />

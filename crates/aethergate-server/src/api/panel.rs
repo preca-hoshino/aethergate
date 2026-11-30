@@ -1457,10 +1457,20 @@ pub async fn update_user(
         }
     };
 
-    let access_changed = role.is_some()
-        || panel_status.is_some()
-        || req.proxy_enabled.is_some()
-        || req.display_name.is_some();
+    let display_name = match req.display_name {
+        None => None,
+        Some(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::BadRequest(
+                    "display_name cannot be empty".to_owned(),
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+    };
+
+    let access_changed = role.is_some() || panel_status.is_some() || req.proxy_enabled.is_some();
 
     let row = sqlx::query_as::<_, (String, bool, String, String)>(
         r"
@@ -1476,7 +1486,7 @@ pub async fn update_user(
         ",
     )
     .bind(user_id)
-    .bind(req.display_name)
+    .bind(display_name)
     .bind(role)
     .bind(panel_status)
     .bind(req.proxy_enabled)
@@ -1767,6 +1777,50 @@ pub async fn kick_user_connections(
     .await?;
 
     Ok(Json(json!({ "dispatched_nodes": node_ids.len() })))
+}
+
+/// `DELETE /api/v1/users/{id}` - deletes a user account and revokes its node access.
+pub async fn delete_user(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(user_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    if admin.id == user_id {
+        return Err(AppError::BadRequest(
+            "cannot delete your own admin account".to_owned(),
+        ));
+    }
+
+    let proxy_username: String =
+        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
+
+    let granted_nodes = list_user_granted_node_ids(&state, user_id).await?;
+
+    let res = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("user not found".to_owned()));
+    }
+
+    emit_user_deltas(&state, &granted_nodes, "revoke", user_id, &proxy_username).await?;
+
+    record_audit_log(
+        &state,
+        admin.id,
+        "user.delete",
+        "user",
+        Some(&user_id.to_string()),
+        json!({ "proxy_username": proxy_username }),
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------
