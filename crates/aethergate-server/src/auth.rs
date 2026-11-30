@@ -87,7 +87,9 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
                 s.csrf_token, u.created_at
             FROM user_sessions s
             JOIN users u ON u.id = s.user_id
-            WHERE s.session_token_hash = $1 AND s.expires_at > NOW()
+            WHERE s.session_token_hash = $1
+              AND s.expires_at > NOW()
+              AND u.deleted_at IS NULL
             ",
         )
         .bind(&token_hash)
@@ -610,11 +612,12 @@ async fn upsert_jit_user(
         .map(str::to_owned);
     let tokens = seal_oidc_tokens(state, token_resp)?;
 
-    if let Some((existing_id,)) =
-        sqlx::query_as::<_, (Uuid,)>("SELECT id FROM users WHERE oidc_subject = $1")
-            .bind(&claims.sub)
-            .fetch_optional(&state.db)
-            .await?
+    if let Some((existing_id,)) = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT id FROM users WHERE oidc_subject = $1 AND deleted_at IS NULL",
+    )
+    .bind(&claims.sub)
+    .fetch_optional(&state.db)
+    .await?
     {
         sqlx::query(
             r"
@@ -895,7 +898,8 @@ pub async fn sync_all_oidc_user_profiles(state: &AppState) -> AppResult<BatchAva
         r"
         SELECT id, oidc_subject, oidc_access_token_enc, oidc_refresh_token_enc, oidc_token_expires_at
         FROM users
-        WHERE oidc_subject NOT LIKE 'internal:%'
+        WHERE deleted_at IS NULL
+          AND oidc_subject NOT LIKE 'internal:%'
           AND (oidc_access_token_enc IS NOT NULL OR oidc_refresh_token_enc IS NOT NULL)
         ",
     )

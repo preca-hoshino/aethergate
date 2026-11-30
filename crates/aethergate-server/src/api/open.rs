@@ -167,7 +167,8 @@ pub async fn open_auth_client(
         r"
         SELECT u.proxy_username
         FROM users u
-        WHERE u.panel_status = 'active'
+        WHERE u.deleted_at IS NULL
+          AND u.panel_status = 'active'
           AND u.proxy_enabled = TRUE
           AND u.proxy_password = $1
           AND ($2::text IS NULL OR u.proxy_username = $2)
@@ -404,7 +405,8 @@ async fn load_authorized_credentials_for_exact_node(
         r"
         SELECT DISTINCT u.id, u.proxy_username, u.proxy_uuid, u.proxy_password
         FROM users u
-        WHERE u.panel_status = 'active'
+        WHERE u.deleted_at IS NULL
+          AND u.panel_status = 'active'
           AND u.proxy_enabled = TRUE
           AND (
               EXISTS (SELECT 1 FROM user_node_grants ung WHERE ung.user_id = u.id AND ung.node_id = $1)
@@ -442,7 +444,8 @@ async fn load_authorized_credentials_for_node(
         r"
         SELECT DISTINCT u.id, u.proxy_username, u.proxy_uuid, u.proxy_password
         FROM users u
-        WHERE u.panel_status = 'active'
+        WHERE u.deleted_at IS NULL
+          AND u.panel_status = 'active'
           AND u.proxy_enabled = TRUE
           AND (
               EXISTS (

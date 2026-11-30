@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { useLiveMetricsStore } from '@/stores/use-live-metrics-store'
 import type { AnalyticsOverview, TimeSeriesBucket, UserMonthlyTraffic } from '@/types/api'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 
@@ -200,7 +201,14 @@ export function DashboardPage() {
                         <AvatarFallback>{u.display_name.slice(0, 2).toUpperCase()}</AvatarFallback>
                       </Avatar>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium leading-none">{u.display_name}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-medium leading-none">{u.display_name}</span>
+                          {u.is_deleted && (
+                            <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                              {t('common.deleted')}
+                            </Badge>
+                          )}
+                        </div>
                         <div
                           className={cn(
                             'text-muted-foreground mt-1 truncate text-xs',

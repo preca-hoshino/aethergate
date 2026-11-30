@@ -89,9 +89,10 @@ interface CustomTooltipProps {
   payload?: TooltipEntry[]
   label?: string
   userMap: Map<string, UserTimeSeriesUser>
+  deletedLabel: string
 }
 
-function HourlyTrafficTooltip({ active, payload, label, userMap }: CustomTooltipProps) {
+function HourlyTrafficTooltip({ active, payload, label, userMap, deletedLabel }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) {
     return null
   }
@@ -109,7 +110,7 @@ function HourlyTrafficTooltip({ active, payload, label, userMap }: CustomTooltip
         {displayItems.map((item) => {
           const uid = String(item.dataKey ?? '')
           const user = userMap.get(uid)
-          const name = user ? user.display_name : uid
+          const name = user ? (user.is_deleted ? `${user.display_name} (${deletedLabel})` : user.display_name) : uid
           const val = typeof item.value === 'number' ? item.value : 0
           return (
             <div key={uid} className="flex items-center justify-between gap-4">
@@ -384,6 +385,7 @@ export function DataBoardPage() {
                           payload={payload}
                           label={tipLabel}
                           userMap={userMap}
+                          deletedLabel={t('common.deleted')}
                         />
                       )
                     }}
@@ -434,6 +436,9 @@ export function DataBoardPage() {
                       style={{ backgroundColor: color }}
                     />
                     <span className="font-medium">{u.display_name}</span>
+                    {u.is_deleted && (
+                      <span className="text-muted-foreground text-[10px]">({t('common.deleted')})</span>
+                    )}
                     <span className="text-muted-foreground font-mono">
                       {formatBytes(userTotal)}
                     </span>

@@ -1290,6 +1290,7 @@ pub async fn list_users(
         FROM users u
         LEFT JOIN user_monthly_traffic umt
             ON umt.user_id = u.id AND umt.stat_month = $1
+        WHERE u.deleted_at IS NULL
         ORDER BY u.created_at DESC
         ",
     )
@@ -1368,7 +1369,7 @@ pub async fn get_user_detail(
         r"
         SELECT id, display_name, email, avatar_url, role, account_type, panel_status, proxy_enabled,
                proxy_username, proxy_uuid, sub_token
-        FROM users WHERE id = $1
+        FROM users WHERE id = $1 AND deleted_at IS NULL
         ",
     )
     .bind(user_id)
@@ -1481,7 +1482,7 @@ pub async fn update_user(
             proxy_enabled = COALESCE($5, proxy_enabled),
             account_type = COALESCE($6, account_type),
             updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND deleted_at IS NULL
         RETURNING proxy_username, (proxy_enabled AND panel_status = 'active'), panel_status, account_type
         ",
     )
@@ -1534,7 +1535,7 @@ pub async fn approve_user(
     Json(req): Json<ApproveUserRequest>,
 ) -> AppResult<StatusCode> {
     let proxy_username: String = sqlx::query_scalar(
-        "UPDATE users SET proxy_enabled = TRUE, panel_status = 'active', updated_at = NOW() WHERE id = $1 RETURNING proxy_username",
+        "UPDATE users SET proxy_enabled = TRUE, panel_status = 'active', updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL RETURNING proxy_username",
     )
     .bind(user_id)
     .fetch_optional(&state.db)
@@ -1623,7 +1624,7 @@ pub async fn replace_user_grants(
     Json(req): Json<ReplaceUserGrantsRequest>,
 ) -> AppResult<StatusCode> {
     let (proxy_username, proxy_active) = sqlx::query_as::<_, (String, bool)>(
-        "SELECT proxy_username, (proxy_enabled AND panel_status = 'active') FROM users WHERE id = $1",
+        "SELECT proxy_username, (proxy_enabled AND panel_status = 'active') FROM users WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(user_id)
     .fetch_optional(&state.db)
@@ -1711,11 +1712,16 @@ pub async fn reset_user_sub_token(
     Path(user_id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let new_token = generate_random_token(24);
-    sqlx::query("UPDATE users SET sub_token = $2, updated_at = NOW() WHERE id = $1")
-        .bind(user_id)
-        .bind(&new_token)
-        .execute(&state.db)
-        .await?;
+    let res = sqlx::query(
+        "UPDATE users SET sub_token = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(&new_token)
+    .execute(&state.db)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("user not found".to_owned()));
+    }
 
     record_audit_log(
         &state,
@@ -1737,7 +1743,7 @@ pub async fn kick_user_connections(
     Path(user_id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let proxy_username: String =
-        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1")
+        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1 AND deleted_at IS NULL")
             .bind(user_id)
             .fetch_optional(&state.db)
             .await?
@@ -1779,7 +1785,7 @@ pub async fn kick_user_connections(
     Ok(Json(json!({ "dispatched_nodes": node_ids.len() })))
 }
 
-/// `DELETE /api/v1/users/{id}` - deletes a user account and revokes its node access.
+/// `DELETE /api/v1/users/{id}` - soft-deletes a user account, revokes node access, and preserves traffic history.
 pub async fn delete_user(
     State(state): State<AppState>,
     AdminUser(admin): AdminUser,
@@ -1792,23 +1798,68 @@ pub async fn delete_user(
     }
 
     let proxy_username: String =
-        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1")
+        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1 AND deleted_at IS NULL")
             .bind(user_id)
             .fetch_optional(&state.db)
             .await?
             .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
 
     let granted_nodes = list_user_granted_node_ids(&state, user_id).await?;
+    let physical_nodes = resolve_physical_node_ids(&state, &granted_nodes).await?;
 
-    let res = sqlx::query("DELETE FROM users WHERE id = $1")
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
         .bind(user_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM user_node_grants WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_node_group_grants WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query(
+        r"
+        UPDATE users
+        SET deleted_at = NOW(),
+            proxy_enabled = FALSE,
+            panel_status = 'disabled',
+            updated_at = NOW()
+        WHERE id = $1 AND deleted_at IS NULL
+        ",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound("user not found".to_owned()));
     }
+    tx.commit().await?;
 
     emit_user_deltas(&state, &granted_nodes, "revoke", user_id, &proxy_username).await?;
+
+    for &nid in &physical_nodes {
+        let cmd_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
+        )
+        .bind(cmd_id)
+        .bind(nid)
+        .bind(json!({ "proxy_username": proxy_username }))
+        .execute(&state.db)
+        .await?;
+
+        state.push_node_event(
+            nid,
+            NodeSseEvent::CommandIssued {
+                command_id: cmd_id,
+                action: "kick_user".to_owned(),
+                proxy_username: Some(proxy_username.clone()),
+            },
+        );
+    }
 
     record_audit_log(
         &state,
@@ -1816,7 +1867,7 @@ pub async fn delete_user(
         "user.delete",
         "user",
         Some(&user_id.to_string()),
-        json!({ "proxy_username": proxy_username }),
+        json!({ "proxy_username": proxy_username, "soft_delete": true }),
     )
     .await?;
 
@@ -1881,6 +1932,7 @@ pub async fn get_analytics_overview(
             COUNT(*) FILTER (WHERE proxy_enabled = TRUE AND panel_status = 'active' AND account_type = 'user')::bigint,
             COUNT(*) FILTER (WHERE proxy_enabled = FALSE AND panel_status = 'active' AND role = 'user' AND account_type = 'user')::bigint
         FROM users
+        WHERE deleted_at IS NULL
         ",
     )
     .fetch_one(&state.db)
@@ -1911,6 +1963,8 @@ pub struct UserMonthlyTrafficDto {
     pub avatar_url: Option<String>,
     /// Immutable proxy username.
     pub proxy_username: String,
+    /// Whether this user has been soft-deleted (retained for historical traffic accounting).
+    pub is_deleted: bool,
     /// Monthly uplink bytes.
     pub uplink_bytes: i64,
     /// Monthly downlink bytes.
@@ -1932,6 +1986,7 @@ pub async fn get_analytics_users(
         r"
         SELECT
             u.id AS user_id, u.display_name, u.email, u.avatar_url, u.proxy_username,
+            (u.deleted_at IS NOT NULL) AS is_deleted,
             COALESCE(t.uplink_bytes, 0) AS uplink_bytes,
             COALESCE(t.downlink_bytes, 0) AS downlink_bytes,
             COALESCE(t.peak_uplink_bps, 0) AS peak_uplink_bps,
@@ -1939,6 +1994,7 @@ pub async fn get_analytics_users(
         FROM users u
         LEFT JOIN user_monthly_traffic t ON t.user_id = u.id AND t.stat_month = $1
         WHERE u.account_type = 'user'
+          AND (u.deleted_at IS NULL OR (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) > 0)
         ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC
         ",
     )
@@ -2004,6 +2060,8 @@ pub struct UserNodeMatrixDto {
     pub display_name: String,
     /// Proxy username.
     pub proxy_username: String,
+    /// Whether this user has been soft-deleted.
+    pub is_deleted: bool,
     /// Node UUID.
     pub node_id: Uuid,
     /// Node name.
@@ -2029,6 +2087,7 @@ pub async fn get_analytics_matrix(
         r"
         SELECT
             m.user_id, u.display_name, u.proxy_username,
+            (u.deleted_at IS NOT NULL) AS is_deleted,
             m.node_id, n.name AS node_name,
             m.uplink_bytes, m.downlink_bytes,
             m.peak_uplink_bps, m.peak_downlink_bps
@@ -2142,6 +2201,8 @@ pub struct UserTimeSeriesUserDto {
     pub display_name: String,
     /// Immutable proxy username.
     pub proxy_username: String,
+    /// Whether this user has been soft-deleted.
+    pub is_deleted: bool,
     /// Total monthly uplink bytes.
     pub total_uplink_bytes: i64,
     /// Total monthly downlink bytes.
@@ -2191,11 +2252,13 @@ pub async fn get_analytics_users_timeseries(
             u.id AS user_id,
             u.display_name,
             u.proxy_username,
+            (u.deleted_at IS NOT NULL) AS is_deleted,
             COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
             COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes
         FROM users u
         LEFT JOIN user_monthly_traffic t ON t.user_id = u.id AND t.stat_month = $1
         WHERE u.account_type = 'user'
+          AND (u.deleted_at IS NULL OR (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) > 0)
         ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC, u.display_name ASC
         ",
     )

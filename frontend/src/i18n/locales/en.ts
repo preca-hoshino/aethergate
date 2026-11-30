@@ -15,6 +15,7 @@ export const en = {
     copy: 'Copy',
     created: 'Created',
     delete: 'Delete',
+    deleted: 'Deleted',
     description: 'Description',
     disabled: 'Disabled',
     done: 'Done',
@@ -373,7 +374,7 @@ export const en = {
     kickConfirmDesc: 'All live proxy sessions for this user across authorized nodes will be forcibly closed.',
     kickAction: 'Kick Sessions',
     deleteConfirmTitle: 'Delete user "{{name}}"?',
-    deleteConfirmDesc: 'This permanently removes the user account, proxy credentials, node grants, and monthly traffic records.',
+    deleteConfirmDesc: 'This revokes proxy access, removes node grants, and disconnects active sessions while archiving historical traffic records for billing reconciliation.',
     deleteAction: 'Delete User',
     toasts: {
       approved: 'User approved & saved',

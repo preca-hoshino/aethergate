@@ -17,6 +17,7 @@ export const zhCN: TranslationSchema = {
     copy: '复制',
     created: '创建时间',
     delete: '删除',
+    deleted: '已删除',
     description: '描述',
     disabled: '已禁用',
     done: '完成',
@@ -375,7 +376,7 @@ export const zhCN: TranslationSchema = {
     kickConfirmDesc: '此操作将向所有已授权节点下发指令，立即断开该用户当前的活跃代理会话。',
     kickAction: '确认断开',
     deleteConfirmTitle: '确认删除用户「{{name}}」？',
-    deleteConfirmDesc: '删除后该用户的代理凭证、节点授权及月度流量记录将被永久移除，且无法恢复。',
+    deleteConfirmDesc: '删除后将立即撤销其代理权限、节点授权并断开在线连接；历史月度与分时流量记录仍会归档保留以便对账。',
     deleteAction: '确认删除',
     toasts: {
       approved: '用户已批准通过，节点权限已同步',

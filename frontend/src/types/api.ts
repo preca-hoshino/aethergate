@@ -141,6 +141,7 @@ export interface UserMonthlyTraffic {
   email: string | null
   avatar_url: string | null
   proxy_username: string
+  is_deleted: boolean
   uplink_bytes: number
   downlink_bytes: number
   peak_uplink_bps: number
@@ -170,6 +171,7 @@ export interface UserNodeMatrixRow {
   user_id: string
   display_name: string
   proxy_username: string
+  is_deleted: boolean
   node_id: string
   node_name: string
   uplink_bytes: number
@@ -194,6 +196,7 @@ export interface UserTimeSeriesUser {
   user_id: string
   display_name: string
   proxy_username: string
+  is_deleted: boolean
   total_uplink_bytes: number
   total_downlink_bytes: number
 }

@@ -673,7 +673,7 @@ pub async fn get_subscription(
     Query(query): Query<SubscriptionQuery>,
 ) -> AppResult<Response> {
     let user = sqlx::query_as::<_, SubUserRow>(
-        "SELECT id, account_type, proxy_enabled, panel_status, proxy_uuid, proxy_password FROM users WHERE sub_token = $1",
+        "SELECT id, account_type, proxy_enabled, panel_status, proxy_uuid, proxy_password FROM users WHERE sub_token = $1 AND deleted_at IS NULL",
     )
     .bind(&token)
     .fetch_optional(&state.db)

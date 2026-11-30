@@ -507,7 +507,12 @@ async fn load_telemetry_lookups(
         Vec::new()
     } else {
         sqlx::query_as::<_, (Uuid, String)>(
-            "SELECT id, proxy_username FROM users WHERE proxy_username = ANY($1)",
+            r"
+            SELECT id, proxy_username
+            FROM users
+            WHERE proxy_username = ANY($1)
+            ORDER BY (deleted_at IS NULL) ASC, deleted_at ASC NULLS LAST
+            ",
         )
         .bind(&usernames)
         .fetch_all(&mut **tx)
