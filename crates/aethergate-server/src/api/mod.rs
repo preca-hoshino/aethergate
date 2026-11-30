@@ -74,12 +74,14 @@ pub fn build_router(state: AppState) -> Router {
             "/users",
             get(panel::list_users).post(panel::admin_create_user),
         )
+        .route("/users/batch", post(panel::batch_users_action))
         .route(
             "/users/{id}",
             get(panel::get_user_detail)
                 .patch(panel::update_user)
                 .delete(panel::delete_user),
         )
+        .route("/users/{id}/sessions", get(panel::list_user_sessions))
         .route("/users/{id}/approve", post(panel::approve_user))
         .route("/users/{id}/grants", put(panel::replace_user_grants))
         .route(

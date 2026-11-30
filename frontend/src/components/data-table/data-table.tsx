@@ -2,7 +2,10 @@ import { useState, type ReactNode } from 'react'
 import {
   type ColumnDef,
   type ColumnFiltersState,
+  type Row,
+  type RowSelectionState,
   type SortingState,
+  type Table as ReactTable,
   type VisibilityState,
   flexRender,
   getCoreRowModel,
@@ -30,6 +33,9 @@ interface DataTableProps<TData, TValue> {
   initialPageSize?: number
   initialSorting?: SortingState
   extraToolbarActions?: ReactNode
+  enableRowSelection?: boolean | ((row: Row<TData>) => boolean)
+  getRowId?: (originalRow: TData, index: number) => string
+  renderBulkActions?: (table: ReactTable<TData>) => ReactNode
 }
 
 export function DataTable<TData, TValue>({
@@ -43,21 +49,28 @@ export function DataTable<TData, TValue>({
   initialPageSize = 10,
   initialSorting = [],
   extraToolbarActions,
+  enableRowSelection = false,
+  getRowId,
+  renderBulkActions,
 }: DataTableProps<TData, TValue>) {
   const { t } = useTranslation()
   const [sorting, setSorting] = useState<SortingState>(initialSorting)
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   const [globalFilter, setGlobalFilter] = useState('')
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
 
   const table = useReactTable({
     data,
     columns,
+    enableRowSelection,
+    getRowId,
     state: {
       sorting,
       columnFilters,
       globalFilter,
       columnVisibility,
+      rowSelection,
     },
     initialState: {
       pagination: {
@@ -68,6 +81,7 @@ export function DataTable<TData, TValue>({
     onColumnFiltersChange: setColumnFilters,
     onGlobalFilterChange: setGlobalFilter,
     onColumnVisibilityChange: setColumnVisibility,
+    onRowSelectionChange: setRowSelection,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getSortedRowModel: getSortedRowModel(),
@@ -136,6 +150,7 @@ export function DataTable<TData, TValue>({
       </div>
 
       <DataTablePagination table={table} />
+      {renderBulkActions?.(table)}
     </div>
   )
 }

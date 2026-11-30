@@ -1,7 +1,7 @@
 //! Main node synchronization loop: 2s gRPC sampling, Eco/Realtime telemetry flush,
 //! WAL replay, SSE push handling, and pre-reload atomic stats preservation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -14,11 +14,11 @@ use uuid::Uuid;
 use aethergate_protocol::{
     AuthorizedUserCredential, InboundTelemetrySlice, LocalAgentOverrides, NodeSseEvent,
     NodeStatusReport, NodeTemplate, NodeUsersSyncResponse, ProtocolType, ReportAckAction,
-    ReportCadenceMode, TelemetryBatchRequest, TelemetrySample, TlsProfile, UserDeltaOpKind,
-    UserSyncMode,
+    ReportCadenceMode, TelemetryBatchRequest, TelemetrySample, TlsProfile, UserActiveIp,
+    UserDeltaOpKind, UserPresenceReport, UserSyncMode,
 };
 
-use crate::clash_client::ClashClient;
+use crate::clash_client::{ClashClient, ConnectionSnapshot};
 use crate::client::OpenApiClient;
 use crate::config::AgentConfig;
 use crate::stager::stage_and_validate_config;
@@ -217,6 +217,44 @@ struct AgentRuntime {
     last_active_conns: u32,
     /// Last active connections grouped by inbound tag.
     last_inbound_conns: HashMap<String, u32>,
+    /// Last per-user active connection and source-IP presence snapshot.
+    last_user_presence: Vec<UserPresenceReport>,
+    /// Per-user source IPs successfully reported in the previous status flush.
+    last_reported_user_ips: HashMap<String, HashSet<String>>,
+    /// Timestamp of the last urgent status flush triggered by a newly seen IP.
+    last_urgent_status_flush: Option<DateTime<Utc>>,
+}
+
+/// Converts a [`ConnectionSnapshot`] into sorted [`UserPresenceReport`] entries.
+fn build_user_presence(snap: &ConnectionSnapshot) -> Vec<UserPresenceReport> {
+    let mut entries: Vec<UserPresenceReport> = snap
+        .per_user
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(proxy_username, &active_connections)| {
+            let mut active_ips: Vec<UserActiveIp> = snap
+                .per_user_ips
+                .get(proxy_username)
+                .map(|ip_map| {
+                    ip_map
+                        .iter()
+                        .map(|(ip, &connections)| UserActiveIp {
+                            ip: ip.clone(),
+                            connections,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            active_ips.sort_by(|a, b| a.ip.cmp(&b.ip));
+            UserPresenceReport {
+                proxy_username: proxy_username.clone(),
+                active_connections,
+                active_ips,
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| a.proxy_username.cmp(&b.proxy_username));
+    entries
 }
 
 /// Runs the complete node agent lifecycle until Ctrl-C.
@@ -271,6 +309,9 @@ pub async fn run_agent_loop(cfg: AgentConfig) -> Result<()> {
         buffer: TelemetryBuffer::new(Utc::now()),
         last_active_conns: 0,
         last_inbound_conns: HashMap::new(),
+        last_user_presence: Vec::new(),
+        last_reported_user_ips: HashMap::new(),
+        last_urgent_status_flush: None,
     };
 
     runtime.apply_and_reload_singbox().await?;
@@ -359,7 +400,7 @@ impl AgentRuntime {
         };
 
         // Pre-reload atomic flush so gRPC counters are never lost on restart.
-        self.sample_once().await;
+        let _ = self.sample_only().await;
         let _ = self.flush_telemetry_only(true).await;
 
         stage_and_validate_config(
@@ -376,18 +417,43 @@ impl AgentRuntime {
         Ok(())
     }
 
-    /// Samples gRPC traffic counters and Clash connection counts once.
-    async fn sample_once(&mut self) {
+    /// Samples gRPC traffic counters and Clash connection counts without triggering an urgent status flush.
+    async fn sample_only(&mut self) -> bool {
         let conn_snap = self
             .clash_client
             .snapshot_connections()
             .await
             .unwrap_or_default();
         self.last_active_conns = conn_snap.total;
-        self.last_inbound_conns = conn_snap.per_inbound;
+        self.last_inbound_conns.clone_from(&conn_snap.per_inbound);
+        self.last_user_presence = build_user_presence(&conn_snap);
+
+        let new_ip_detected = conn_snap.per_user_ips.iter().any(|(user, ips)| {
+            let known = self.last_reported_user_ips.get(user);
+            ips.keys()
+                .any(|ip| known.is_none_or(|set| !set.contains(ip)))
+        });
 
         if let Ok(snap) = self.stats_client.query_and_reset().await {
             self.buffer.merge_snapshot(&snap, &conn_snap.per_user);
+        }
+
+        new_ip_detected
+    }
+
+    /// Samples gRPC traffic counters and Clash connection counts once, triggering an urgent flush on new IPs.
+    async fn sample_once(&mut self) {
+        let new_ip_detected = self.sample_only().await;
+
+        if new_ip_detected {
+            let now = Utc::now();
+            let cooldown_elapsed = self
+                .last_urgent_status_flush
+                .is_none_or(|prev| (now - prev).num_seconds() >= 3);
+            if cooldown_elapsed {
+                self.last_urgent_status_flush = Some(now);
+                self.flush_status().await;
+            }
         }
     }
 
@@ -464,13 +530,28 @@ impl AgentRuntime {
             active_connections: self.last_active_conns,
             inbound_connections: self.last_inbound_conns.clone(),
             active_users: u32::try_from(self.users.len()).unwrap_or(u32::MAX),
+            user_presence: self.last_user_presence.clone(),
             config_revision: self.config_revision,
             user_revision: self.user_revision,
             cadence_mode: self.cadence_mode,
         };
 
-        if let Ok(Some(ack)) = self.client.report_status(&report).await {
-            self.process_ack_actions(ack.actions).await;
+        match self.client.report_status(&report).await {
+            Ok(ack_opt) => {
+                let mut next_ips: HashMap<String, HashSet<String>> = HashMap::new();
+                for entry in &self.last_user_presence {
+                    let set: HashSet<String> =
+                        entry.active_ips.iter().map(|ip| ip.ip.clone()).collect();
+                    next_ips.insert(entry.proxy_username.clone(), set);
+                }
+                self.last_reported_user_ips = next_ips;
+                if let Some(ack) = ack_opt {
+                    self.process_ack_actions(ack.actions).await;
+                }
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "status report failed");
+            }
         }
     }
 
@@ -516,9 +597,17 @@ impl AgentRuntime {
                 command_id,
                 action,
                 proxy_username,
+                target_ips,
+                max_connections,
             } => {
-                self.execute_command(command_id, &action, proxy_username.as_deref())
-                    .await;
+                self.execute_command(
+                    command_id,
+                    &action,
+                    proxy_username.as_deref(),
+                    &target_ips,
+                    max_connections,
+                )
+                .await;
             }
             _ => {}
         }
@@ -538,12 +627,33 @@ impl AgentRuntime {
                 ReportAckAction::KickUser {
                     command_id,
                     proxy_username,
+                    target_ips,
                 } => {
-                    self.execute_command(command_id, "kick_user", Some(&proxy_username))
-                        .await;
+                    self.execute_command(
+                        command_id,
+                        "kick_user",
+                        Some(&proxy_username),
+                        &target_ips,
+                        None,
+                    )
+                    .await;
+                }
+                ReportAckAction::TrimUserConnections {
+                    command_id,
+                    proxy_username,
+                    max_connections,
+                } => {
+                    self.execute_command(
+                        command_id,
+                        "trim_user_connections",
+                        Some(&proxy_username),
+                        &[],
+                        Some(max_connections),
+                    )
+                    .await;
                 }
                 ReportAckAction::ReloadSingbox { command_id } => {
-                    self.execute_command(command_id, "reload_singbox", None)
+                    self.execute_command(command_id, "reload_singbox", None, &[], None)
                         .await;
                 }
             }
@@ -579,16 +689,30 @@ impl AgentRuntime {
         command_id: Uuid,
         action: &str,
         proxy_username: Option<&str>,
+        target_ips: &[String],
+        max_connections: Option<u32>,
     ) {
         let res = match action {
             "kick_user" => {
                 if let Some(username) = proxy_username {
-                    self.clash_client
-                        .kick_user(username)
-                        .await
-                        .map(|n| format!("closed {n} connections"))
+                    let res = if target_ips.is_empty() {
+                        self.clash_client.kick_user(username).await
+                    } else {
+                        self.clash_client.kick_user_ips(username, target_ips).await
+                    };
+                    res.map(|n| format!("closed {n} connections"))
                 } else {
                     Ok("no username provided".to_owned())
+                }
+            }
+            "trim_user_connections" => {
+                if let (Some(username), Some(cap)) = (proxy_username, max_connections) {
+                    self.clash_client
+                        .trim_user_connections(username, cap)
+                        .await
+                        .map(|n| format!("trimmed {n} connections"))
+                } else {
+                    Ok("missing username or max_connections".to_owned())
                 }
             }
             "reload_singbox" => self

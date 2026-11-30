@@ -83,6 +83,16 @@ async fn run_liveness_and_cleanup_tick(state: &AppState) -> Result<(), sqlx::Err
         state.mark_ws_dirty();
     }
 
+    sqlx::query(
+        r"
+        DELETE FROM user_node_sessions
+        WHERE node_id IN (SELECT id FROM nodes WHERE status = 'offline')
+           OR (connection_count = 0 AND last_seen_at < NOW() - INTERVAL '90 seconds')
+        ",
+    )
+    .execute(&state.db)
+    .await?;
+
     sqlx::query("DELETE FROM user_sessions WHERE expires_at <= NOW()")
         .execute(&state.db)
         .await?;

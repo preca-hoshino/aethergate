@@ -24,10 +24,16 @@ pub enum NodeSseEvent {
     CommandIssued {
         /// Command identifier to acknowledge after execution.
         command_id: Uuid,
-        /// Command action kind (`kick_user`, `reload_singbox`, `sync_now`).
+        /// Command action kind (`kick_user`, `trim_user_connections`, `reload_singbox`, `sync_now`).
         action: String,
-        /// Optional target `proxy_username` for `kick_user`.
+        /// Optional target `proxy_username` for `kick_user` or `trim_user_connections`.
         proxy_username: Option<String>,
+        /// Optional client source IP filter for targeted `kick_user`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        target_ips: Vec<String>,
+        /// Optional connection cap for `trim_user_connections`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_connections: Option<u32>,
     },
     /// Control plane requests switching between `eco` and `realtime` cadence.
     SwitchCadence {

@@ -1,6 +1,6 @@
 //! Hysteria 2-inspired Node Open API (`/api/open/v1/*`) secured by per-node HMAC-SHA256.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::Json;
@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use futures::stream::unfold;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -20,10 +20,10 @@ use aethergate_protocol::{
     AuthorizedUserCredential, ClientAuthRequest, ClientAuthResponse, CommandAckRequest,
     ConfigFormat, DEFAULT_MAX_TIMESTAMP_SKEW_SECS, HEADER_NODE_ID, HEADER_NONCE, HEADER_SIGNATURE,
     HEADER_TIMESTAMP, InboundProtocolConfig, NodeAuthVerifyResponse, NodeConfigResponse,
-    NodeInboundSpec, NodeStatusReport, NodeTemplate, NodeUsersSyncResponse, OutboundSpec,
-    ReportAckAction, ReportAckResponse, ReportCadenceMode, TelemetryBatchRequest, TlsProfile,
-    UserDeltaEntry, UserDeltaOpKind, UserSyncMode, VerifyRequestParams, compile_singbox_config,
-    compute_deterministic_etag, verify_request,
+    NodeInboundSpec, NodeSseEvent, NodeStatusReport, NodeTemplate, NodeUsersSyncResponse,
+    OutboundSpec, ReportAckAction, ReportAckResponse, ReportCadenceMode, TelemetryBatchRequest,
+    TlsProfile, UserDeltaEntry, UserDeltaOpKind, UserPresenceReport, UserSyncMode,
+    VerifyRequestParams, compile_singbox_config, compute_deterministic_etag, verify_request,
 };
 
 use crate::crypto::decrypt_secret;
@@ -607,9 +607,36 @@ async fn collect_pending_actions(
         match cmd.action.as_str() {
             "kick_user" => {
                 if let Some(username) = cmd.payload.get("proxy_username").and_then(Value::as_str) {
+                    let target_ips: Vec<String> = cmd
+                        .payload
+                        .get("target_ips")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     actions.push(ReportAckAction::KickUser {
                         command_id: cmd.id,
                         proxy_username: username.to_owned(),
+                        target_ips,
+                    });
+                }
+            }
+            "trim_user_connections" => {
+                if let (Some(username), Some(max_conns)) = (
+                    cmd.payload.get("proxy_username").and_then(Value::as_str),
+                    cmd.payload
+                        .get("max_connections")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
+                ) {
+                    actions.push(ReportAckAction::TrimUserConnections {
+                        command_id: cmd.id,
+                        proxy_username: username.to_owned(),
+                        max_connections: max_conns,
                     });
                 }
             }
@@ -621,6 +648,377 @@ async fn collect_pending_actions(
     }
 
     Ok(actions)
+}
+
+/// Resolved user row for live presence sync and limit checks.
+#[derive(Debug, sqlx::FromRow)]
+struct PresenceUserRow {
+    /// User UUID.
+    id: Uuid,
+    /// Immutable proxy username.
+    proxy_username: String,
+    /// Optional concurrent device limit (`NULL` = unlimited).
+    max_devices: Option<i32>,
+    /// Optional concurrent connection limit (`NULL` = unlimited).
+    max_connections: Option<i32>,
+}
+
+/// Aggregated active client IP across all online nodes for one user.
+#[derive(Debug, sqlx::FromRow)]
+struct GlobalActiveIpRow {
+    /// Normalized client IP.
+    client_ip: String,
+    /// Nodes where this IP was observed.
+    node_ids: Vec<Uuid>,
+}
+
+/// Aggregated per-node connection total for one user.
+#[derive(Debug, sqlx::FromRow)]
+struct GlobalNodeConnRow {
+    /// Physical node UUID.
+    node_id: Uuid,
+    /// Current connection count on this node.
+    conns: i64,
+}
+
+/// Inserts a limit-enforcement command if an identical pending/recent command does not exist, and pushes SSE.
+async fn dispatch_limit_command(
+    state: &AppState,
+    node_id: Uuid,
+    action: &str,
+    proxy_username: &str,
+    target_ips: Vec<String>,
+    max_connections: Option<u32>,
+) -> AppResult<bool> {
+    let recently_dispatched: bool = sqlx::query_scalar(
+        r"
+        SELECT EXISTS (
+            SELECT 1
+            FROM node_commands
+            WHERE node_id = $1
+              AND action = $2
+              AND payload->>'proxy_username' = $3
+              AND (status = 'pending' OR created_at >= NOW() - INTERVAL '5 seconds')
+        )
+        ",
+    )
+    .bind(node_id)
+    .bind(action)
+    .bind(proxy_username)
+    .fetch_one(&state.db)
+    .await?;
+
+    if recently_dispatched {
+        return Ok(false);
+    }
+
+    let cmd_id = Uuid::new_v4();
+    let payload = match action {
+        "trim_user_connections" => json!({
+            "proxy_username": proxy_username,
+            "max_connections": max_connections.unwrap_or(0),
+        }),
+        _ => {
+            if target_ips.is_empty() {
+                json!({ "proxy_username": proxy_username })
+            } else {
+                json!({
+                    "proxy_username": proxy_username,
+                    "target_ips": target_ips,
+                })
+            }
+        }
+    };
+
+    sqlx::query("INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, $3, $4)")
+        .bind(cmd_id)
+        .bind(node_id)
+        .bind(action)
+        .bind(payload)
+        .execute(&state.db)
+        .await?;
+
+    state.push_node_event(
+        node_id,
+        NodeSseEvent::CommandIssued {
+            command_id: cmd_id,
+            action: action.to_owned(),
+            proxy_username: Some(proxy_username.to_owned()),
+            target_ips,
+            max_connections,
+        },
+    );
+
+    Ok(true)
+}
+
+/// Synchronizes per-user live connection/IP presence for `node_id` and enforces configured limits.
+async fn sync_user_node_sessions_and_enforce_limits(
+    state: &AppState,
+    node_id: Uuid,
+    user_presence: &[UserPresenceReport],
+) -> AppResult<()> {
+    sqlx::query("UPDATE user_node_sessions SET connection_count = 0 WHERE node_id = $1")
+        .bind(node_id)
+        .execute(&state.db)
+        .await?;
+
+    if user_presence.is_empty() {
+        return Ok(());
+    }
+
+    let usernames: Vec<String> = user_presence
+        .iter()
+        .map(|entry| entry.proxy_username.clone())
+        .collect();
+
+    let resolved_users = sqlx::query_as::<_, PresenceUserRow>(
+        r"
+        SELECT id, proxy_username, max_devices, max_connections
+        FROM users
+        WHERE deleted_at IS NULL
+          AND proxy_username = ANY($1)
+        ",
+    )
+    .bind(&usernames)
+    .fetch_all(&state.db)
+    .await?;
+
+    let user_by_name: HashMap<&str, &PresenceUserRow> = resolved_users
+        .iter()
+        .map(|u| (u.proxy_username.as_str(), u))
+        .collect();
+
+    let mut upsert_user_ids: Vec<Uuid> = Vec::new();
+    let mut upsert_ips: Vec<String> = Vec::new();
+    let mut upsert_conns: Vec<i32> = Vec::new();
+    let mut limited_users: HashMap<Uuid, &PresenceUserRow> = HashMap::new();
+
+    for entry in user_presence {
+        let Some(&user) = user_by_name.get(entry.proxy_username.as_str()) else {
+            continue;
+        };
+        if user.max_devices.is_some() || user.max_connections.is_some() {
+            limited_users.insert(user.id, user);
+        }
+        if entry.active_ips.is_empty() {
+            if entry.active_connections > 0 {
+                upsert_user_ids.push(user.id);
+                upsert_ips.push(String::new());
+                upsert_conns.push(i32::try_from(entry.active_connections).unwrap_or(i32::MAX));
+            }
+        } else {
+            for ip_entry in &entry.active_ips {
+                upsert_user_ids.push(user.id);
+                upsert_ips.push(ip_entry.ip.clone());
+                upsert_conns.push(i32::try_from(ip_entry.connections).unwrap_or(i32::MAX));
+            }
+        }
+    }
+
+    if !upsert_user_ids.is_empty() {
+        sqlx::query(
+            r"
+            INSERT INTO user_node_sessions (
+                user_id, node_id, client_ip, connection_count, first_seen_at, last_seen_at
+            )
+            SELECT v.uid, $1, v.ip, v.cnt, NOW(), NOW()
+            FROM UNNEST($2::uuid[], $3::text[], $4::int4[]) AS v(uid, ip, cnt)
+            ON CONFLICT (user_id, node_id, client_ip)
+            DO UPDATE SET
+                connection_count = EXCLUDED.connection_count,
+                last_seen_at = NOW()
+            ",
+        )
+        .bind(node_id)
+        .bind(&upsert_user_ids)
+        .bind(&upsert_ips)
+        .bind(&upsert_conns)
+        .execute(&state.db)
+        .await?;
+    }
+
+    for user in limited_users.into_values() {
+        enforce_user_limits(state, user).await?;
+    }
+
+    Ok(())
+}
+
+/// Checks global cross-node device and connection caps for a single user and dispatches kicks/trims.
+async fn enforce_user_limits(state: &AppState, user: &PresenceUserRow) -> AppResult<()> {
+    if let Some(max_devices) = user.max_devices.filter(|&v| v >= 1) {
+        enforce_user_device_limit(state, user, max_devices).await?;
+    }
+    if let Some(max_connections) = user.max_connections.filter(|&v| v >= 1) {
+        enforce_user_connection_limit(state, user, max_connections).await?;
+    }
+    Ok(())
+}
+
+/// Enforces `max_devices` across all online nodes by rejecting newest excess client IPs.
+async fn enforce_user_device_limit(
+    state: &AppState,
+    user: &PresenceUserRow,
+    max_devices: i32,
+) -> AppResult<()> {
+    let active_ips = sqlx::query_as::<_, GlobalActiveIpRow>(
+        r"
+        SELECT
+            s.client_ip,
+            ARRAY_AGG(DISTINCT s.node_id) AS node_ids
+        FROM user_node_sessions s
+        JOIN nodes n ON n.id = s.node_id
+        WHERE s.user_id = $1
+          AND n.status = 'online'
+          AND s.client_ip <> ''
+          AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+        GROUP BY s.client_ip
+        ORDER BY MIN(s.first_seen_at) ASC, s.client_ip ASC
+        ",
+    )
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let limit = usize::try_from(max_devices).unwrap_or(usize::MAX);
+    if active_ips.len() <= limit {
+        return Ok(());
+    }
+
+    let mut kicked_ips: HashSet<String> = HashSet::new();
+    let mut per_node_targets: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for excess in active_ips.into_iter().skip(limit) {
+        kicked_ips.insert(excess.client_ip.clone());
+        for nid in excess.node_ids {
+            per_node_targets
+                .entry(nid)
+                .or_default()
+                .push(excess.client_ip.clone());
+        }
+    }
+
+    let mut dispatched_nodes = 0_usize;
+    for (nid, ips) in &per_node_targets {
+        if dispatch_limit_command(
+            state,
+            *nid,
+            "kick_user",
+            &user.proxy_username,
+            ips.clone(),
+            None,
+        )
+        .await?
+        {
+            dispatched_nodes = dispatched_nodes.saturating_add(1);
+        }
+    }
+
+    let kicked_list: Vec<String> = kicked_ips.into_iter().collect();
+    if !kicked_list.is_empty() {
+        sqlx::query("DELETE FROM user_node_sessions WHERE user_id = $1 AND client_ip = ANY($2)")
+            .bind(user.id)
+            .bind(&kicked_list)
+            .execute(&state.db)
+            .await?;
+    }
+
+    if dispatched_nodes > 0 {
+        let _ = sqlx::query(
+            r"
+            INSERT INTO audit_logs (id, actor_user_id, action, target_type, target_id, detail)
+            VALUES ($1, NULL, 'user.limit.devices_exceeded', 'user', $2, $3)
+            ",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user.id.to_string())
+        .bind(json!({
+            "proxy_username": user.proxy_username,
+            "max_devices": max_devices,
+            "kicked_ips": kicked_list,
+            "dispatched_nodes": dispatched_nodes,
+        }))
+        .execute(&state.db)
+        .await;
+    }
+
+    Ok(())
+}
+
+/// Enforces `max_connections` across all online nodes by trimming newest excess connections.
+async fn enforce_user_connection_limit(
+    state: &AppState,
+    user: &PresenceUserRow,
+    max_connections: i32,
+) -> AppResult<()> {
+    let node_conns = sqlx::query_as::<_, GlobalNodeConnRow>(
+        r"
+        SELECT
+            s.node_id,
+            COALESCE(SUM(s.connection_count), 0)::bigint AS conns
+        FROM user_node_sessions s
+        JOIN nodes n ON n.id = s.node_id
+        WHERE s.user_id = $1
+          AND n.status = 'online'
+        GROUP BY s.node_id
+        HAVING SUM(s.connection_count) > 0
+        ORDER BY conns DESC
+        ",
+    )
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let total_conns: i64 = node_conns.iter().map(|r| r.conns).sum();
+    let cap = i64::from(max_connections);
+    if total_conns <= cap {
+        return Ok(());
+    }
+
+    let mut remaining_excess = total_conns.saturating_sub(cap);
+    let mut dispatched_nodes = 0_usize;
+    for row in node_conns {
+        if remaining_excess <= 0 {
+            break;
+        }
+        let trim_amount = row.conns.min(remaining_excess);
+        let keep_on_node =
+            u32::try_from(row.conns.saturating_sub(trim_amount).max(0)).unwrap_or(u32::MAX);
+        remaining_excess = remaining_excess.saturating_sub(trim_amount);
+        if dispatch_limit_command(
+            state,
+            row.node_id,
+            "trim_user_connections",
+            &user.proxy_username,
+            Vec::new(),
+            Some(keep_on_node),
+        )
+        .await?
+        {
+            dispatched_nodes = dispatched_nodes.saturating_add(1);
+        }
+    }
+
+    if dispatched_nodes > 0 {
+        let _ = sqlx::query(
+            r"
+            INSERT INTO audit_logs (id, actor_user_id, action, target_type, target_id, detail)
+            VALUES ($1, NULL, 'user.limit.connections_exceeded', 'user', $2, $3)
+            ",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user.id.to_string())
+        .bind(json!({
+            "proxy_username": user.proxy_username,
+            "max_connections": max_connections,
+            "observed_connections": total_conns,
+            "dispatched_nodes": dispatched_nodes,
+        }))
+        .execute(&state.db)
+        .await;
+    }
+
+    Ok(())
 }
 
 /// Distributes reported Clash API connection counts across a physical node and its logical children.
@@ -770,6 +1168,7 @@ pub async fn open_report_status(
     .await?;
 
     update_node_active_connections(&state, node.id, &report).await?;
+    sync_user_node_sessions_and_enforce_limits(&state, node.id, &report.user_presence).await?;
 
     state.mark_ws_dirty();
 

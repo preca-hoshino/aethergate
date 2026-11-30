@@ -22,6 +22,27 @@ pub enum ReportCadenceMode {
     Realtime,
 }
 
+/// Active client source IP and connection count observed for a user on a node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserActiveIp {
+    /// Normalized client source IP address.
+    pub ip: String,
+    /// Active connection count originating from this IP.
+    pub connections: u32,
+}
+
+/// Per-user real-time connection and source-IP presence reported in [`NodeStatusReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserPresenceReport {
+    /// Immutable proxy username (`users.proxy_username`).
+    pub proxy_username: String,
+    /// Current active connections observed for this user on the node.
+    pub active_connections: u32,
+    /// Deduplicated active client source IPs observed for this user on the node.
+    #[serde(default)]
+    pub active_ips: Vec<UserActiveIp>,
+}
+
 /// Periodic node health and resource status payload sent to `POST /api/open/v1/report/status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeStatusReport {
@@ -46,6 +67,9 @@ pub struct NodeStatusReport {
     pub inbound_connections: HashMap<String, u32>,
     /// Currently active user count on the node.
     pub active_users: u32,
+    /// Per-user live connection counts and source IPs from Clash API.
+    #[serde(default)]
+    pub user_presence: Vec<UserPresenceReport>,
     /// Currently applied config revision on the node.
     pub config_revision: i64,
     /// Currently applied user sync revision on the node.
@@ -125,12 +149,24 @@ pub enum ReportAckAction {
         /// Latest server user revision.
         target_revision: i64,
     },
-    /// Immediately kick a user's active connections via local Clash API.
+    /// Immediately kick a user's active connections (all or filtered by source IPs) via local Clash API.
     KickUser {
         /// Command identifier to ack on `/commands/{id}/ack`.
         command_id: Uuid,
         /// Immutable proxy username to disconnect.
         proxy_username: String,
+        /// Optional source IPs to disconnect; empty disconnects all user connections.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        target_ips: Vec<String>,
+    },
+    /// Trim excess active connections for a user down to `max_connections` via local Clash API.
+    TrimUserConnections {
+        /// Command identifier to ack on `/commands/{id}/ack`.
+        command_id: Uuid,
+        /// Immutable proxy username to trim.
+        proxy_username: String,
+        /// Maximum active connections to retain on this node.
+        max_connections: u32,
     },
     /// Trigger an immediate `sing-box` reload.
     ReloadSingbox {
@@ -191,6 +227,65 @@ mod tests {
         assert!(decoded.is_ok());
         if let Ok(value) = decoded {
             assert_eq!(value, batch);
+        }
+    }
+
+    #[test]
+    fn node_status_and_ack_actions_roundtrip_presence_and_limits() {
+        let report = NodeStatusReport {
+            reported_at: Utc::now(),
+            agent_version: "0.1.0".to_owned(),
+            singbox_version: "1.12.0".to_owned(),
+            uptime_secs: 42,
+            cpu_pct: 12.5,
+            mem_pct: 40.0,
+            mem_used_mib: 256,
+            active_connections: 3,
+            inbound_connections: HashMap::new(),
+            active_users: 1,
+            user_presence: vec![UserPresenceReport {
+                proxy_username: "ag_u01".to_owned(),
+                active_connections: 3,
+                active_ips: vec![UserActiveIp {
+                    ip: "203.0.113.10".to_owned(),
+                    connections: 3,
+                }],
+            }],
+            config_revision: 1,
+            user_revision: 2,
+            cadence_mode: ReportCadenceMode::Realtime,
+        };
+        let encoded = serde_json::to_string(&report);
+        assert!(encoded.is_ok());
+        if let Ok(json) = encoded {
+            let decoded: Result<NodeStatusReport, _> = serde_json::from_str(&json);
+            assert!(decoded.is_ok());
+            if let Ok(val) = decoded {
+                assert_eq!(val.user_presence, report.user_presence);
+            }
+        }
+
+        let ack = ReportAckResponse {
+            latest_config_revision: 1,
+            latest_user_revision: 2,
+            actions: vec![
+                ReportAckAction::KickUser {
+                    command_id: Uuid::new_v4(),
+                    proxy_username: "ag_u01".to_owned(),
+                    target_ips: vec!["203.0.113.10".to_owned()],
+                },
+                ReportAckAction::TrimUserConnections {
+                    command_id: Uuid::new_v4(),
+                    proxy_username: "ag_u01".to_owned(),
+                    max_connections: 50,
+                },
+            ],
+        };
+        let ack_json = serde_json::to_string(&ack);
+        assert!(ack_json.is_ok());
+        if let Ok(encoded_ack) = ack_json {
+            let decoded_ack: Result<ReportAckResponse, _> = serde_json::from_str(&encoded_ack);
+            assert_eq!(decoded_ack.ok(), Some(ack));
         }
     }
 }

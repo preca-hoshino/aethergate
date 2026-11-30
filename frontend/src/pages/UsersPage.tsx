@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ColumnDef } from '@tanstack/react-table'
+import { type ColumnDef, type Table as ReactTable } from '@tanstack/react-table'
 import {
+  Activity,
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
   Ban,
   CheckCircle2,
+  ChevronDown,
   Copy,
+  Laptop,
   MoreVertical,
   Pencil,
   Plus,
@@ -19,10 +22,22 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { currentStatMonth, formatBytes } from '@/lib/formatters'
-import type { NodeGroup, NodeSummary, UserDetail, UserSummary } from '@/types/api'
+import { currentStatMonth, formatBytes, formatDateTime } from '@/lib/formatters'
+import type {
+  BatchUsersResponse,
+  NodeGroup,
+  NodeSummary,
+  UserDetail,
+  UserSessionRow,
+  UserSummary,
+} from '@/types/api'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { DataTable, DataTableColumnHeader, type DataTableFilterConfig } from '@/components/data-table'
+import {
+  DataTable,
+  DataTableBulkActions,
+  DataTableColumnHeader,
+  type DataTableFilterConfig,
+} from '@/components/data-table'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -45,6 +60,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 interface CreatedUserResult {
   id: string
@@ -54,19 +70,42 @@ interface CreatedUserResult {
   account_type: 'user' | 'relay'
 }
 
+type BatchActionPayload =
+  | { user_ids: string[]; action: 'set_account_type'; account_type: 'user' | 'relay' }
+  | { user_ids: string[]; action: 'enable_proxy' | 'disable_proxy' | 'delete' }
+
+function parseOptionalPositiveInt(raw: string): { valid: boolean; value: number | null } {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { valid: true, value: null }
+  }
+  const num = Number(trimmed)
+  if (!Number.isInteger(num) || num < 1) {
+    return { valid: false, value: null }
+  }
+  return { valid: true, value: num }
+}
+
 export function UsersPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const month = currentStatMonth()
   const queryClient = useQueryClient()
 
   const [editTarget, setEditTarget] = useState<UserSummary | null>(null)
   const [editDisplayName, setEditDisplayName] = useState('')
   const [editAccountType, setEditAccountType] = useState<'user' | 'relay'>('user')
+  const [editMaxDevices, setEditMaxDevices] = useState('')
+  const [editMaxConnections, setEditMaxConnections] = useState('')
   const [editDetailLoaded, setEditDetailLoaded] = useState(false)
   const [nodeIds, setNodeIds] = useState<string[]>([])
   const [groupIds, setGroupIds] = useState<string[]>([])
+  const [sessionTarget, setSessionTarget] = useState<UserSummary | null>(null)
   const [kickTarget, setKickTarget] = useState<UserSummary | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<UserSummary | null>(null)
+  const [bulkDeleteState, setBulkDeleteState] = useState<{
+    ids: string[]
+    resetSelection: () => void
+  } | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [displayName, setDisplayName] = useState('')
@@ -74,12 +113,22 @@ export function UsersPage() {
   const [proxyUsername, setProxyUsername] = useState('')
   const [proxyUuid, setProxyUuid] = useState('')
   const [proxyPassword, setProxyPassword] = useState('')
+  const [createMaxDevices, setCreateMaxDevices] = useState('')
+  const [createMaxConnections, setCreateMaxConnections] = useState('')
   const [createNodeIds, setCreateNodeIds] = useState<string[]>([])
   const [createdUser, setCreatedUser] = useState<CreatedUserResult | null>(null)
 
   const { data: users = [], isLoading } = useQuery({
     queryKey: ['users', month],
     queryFn: () => api.get<UserSummary[]>(`/api/v1/users?month=${month}`),
+    refetchInterval: 5000,
+  })
+
+  const { data: userSessions = [], isLoading: sessionsLoading } = useQuery({
+    queryKey: ['user-sessions', sessionTarget?.id],
+    queryFn: () => api.get<UserSessionRow[]>(`/api/v1/users/${sessionTarget?.id ?? ''}/sessions`),
+    enabled: sessionTarget !== null,
+    refetchInterval: 3000,
   })
 
   const { data: nodes = [] } = useQuery({
@@ -96,6 +145,8 @@ export function UsersPage() {
     setEditTarget(u)
     setEditDisplayName(u.display_name)
     setEditAccountType(u.account_type)
+    setEditMaxDevices(u.max_devices !== null ? String(u.max_devices) : '')
+    setEditMaxConnections(u.max_connections !== null ? String(u.max_connections) : '')
     setEditDetailLoaded(false)
     setNodeIds([])
     setGroupIds([])
@@ -103,6 +154,8 @@ export function UsersPage() {
       const detail = await api.get<UserDetail>(`/api/v1/users/${u.id}`)
       setEditDisplayName(detail.display_name)
       setEditAccountType(detail.account_type)
+      setEditMaxDevices(detail.max_devices !== null ? String(detail.max_devices) : '')
+      setEditMaxConnections(detail.max_connections !== null ? String(detail.max_connections) : '')
       setNodeIds(detail.node_ids)
       setGroupIds(detail.group_ids)
     } catch (err) {
@@ -114,11 +167,25 @@ export function UsersPage() {
 
   const saveEditMutation = useMutation({
     mutationFn: async (target: UserSummary) => {
+      const parsedDevices = parseOptionalPositiveInt(editMaxDevices)
+      const parsedConns = parseOptionalPositiveInt(editMaxConnections)
+      if (!parsedDevices.valid || !parsedConns.valid) {
+        throw new Error(t('users.limits.invalidPositiveInt'))
+      }
+
       const trimmedName = editDisplayName.trim()
-      if (trimmedName !== target.display_name || editAccountType !== target.account_type) {
+      const limitsChanged =
+        parsedDevices.value !== target.max_devices || parsedConns.value !== target.max_connections
+      if (
+        trimmedName !== target.display_name ||
+        editAccountType !== target.account_type ||
+        limitsChanged
+      ) {
         await api.patch(`/api/v1/users/${target.id}`, {
           display_name: trimmedName,
           account_type: editAccountType,
+          max_devices: parsedDevices.value,
+          max_connections: parsedConns.value,
         })
       }
       if (!target.proxy_enabled) {
@@ -184,7 +251,21 @@ export function UsersPage() {
     mutationFn: (id: string) => api.post(`/api/v1/users/${id}/kick`),
     onSuccess: () => {
       setKickTarget(null)
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
       toast.success(t('users.toasts.kickDispatched'))
+    },
+    onError: (err: Error) => {
+      toast.error(err.message)
+    },
+  })
+
+  const kickIpMutation = useMutation({
+    mutationFn: ({ userId, nodeId, clientIp }: { userId: string; nodeId: string; clientIp: string }) =>
+      api.post(`/api/v1/users/${userId}/kick`, { node_id: nodeId, client_ip: clientIp }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['user-sessions', variables.userId] })
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
+      toast.success(t('users.sessionsDialog.ipKicked', { ip: variables.clientIp }))
     },
     onError: (err: Error) => {
       toast.error(err.message)
@@ -206,16 +287,61 @@ export function UsersPage() {
     },
   })
 
+  const batchMutation = useMutation({
+    mutationFn: (payload: BatchActionPayload) => api.post<BatchUsersResponse>('/api/v1/users/batch', payload),
+    onSuccess: (res, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      if (variables.action === 'set_account_type') {
+        toast.success(
+          t('users.toasts.batchAccountType', {
+            count: res.affected_count,
+            type:
+              variables.account_type === 'relay'
+                ? t('users.accountTypes.relay')
+                : t('users.accountTypes.user'),
+          }),
+        )
+      } else if (variables.action === 'enable_proxy') {
+        toast.success(
+          t('users.toasts.batchEnabled', { count: res.affected_count, nodes: res.notified_nodes }),
+        )
+      } else if (variables.action === 'disable_proxy') {
+        toast.success(
+          t('users.toasts.batchDisabled', { count: res.affected_count, nodes: res.notified_nodes }),
+        )
+      } else {
+        setBulkDeleteState(null)
+        toast.success(
+          t('users.toasts.batchDeleted', { count: res.affected_count, nodes: res.notified_nodes }),
+        )
+      }
+    },
+    onError: (err: Error) => {
+      toast.error(err.message)
+    },
+  })
+
   const createUserMutation = useMutation({
-    mutationFn: () =>
-      api.post<CreatedUserResult>('/api/v1/users', {
+    mutationFn: () => {
+      const parsedDevices = parseOptionalPositiveInt(createMaxDevices)
+      const parsedConns = parseOptionalPositiveInt(createMaxConnections)
+      if (!parsedDevices.valid || !parsedConns.valid) {
+        throw new Error(t('users.limits.invalidPositiveInt'))
+      }
+      return api.post<CreatedUserResult>('/api/v1/users', {
         display_name: displayName.trim(),
         account_type: accountType,
         proxy_username: proxyUsername.trim() || undefined,
         proxy_uuid: proxyUuid.trim() || undefined,
         proxy_password: proxyPassword || undefined,
+        max_devices: parsedDevices.value ?? undefined,
+        max_connections: parsedConns.value ?? undefined,
         node_ids: createNodeIds,
-      }),
+      })
+    },
     onSuccess: (res) => {
       setCreatedUser(res)
       void queryClient.invalidateQueries({ queryKey: ['users'] })
@@ -233,6 +359,34 @@ export function UsersPage() {
 
   const columns = useMemo<ColumnDef<UserSummary>[]>(
     () => [
+      {
+        id: 'select',
+        enableSorting: false,
+        enableHiding: false,
+        header: ({ table }) => (
+          <Checkbox
+            checked={
+              table.getIsAllPageRowsSelected() ||
+              (table.getIsSomePageRowsSelected() && 'indeterminate')
+            }
+            onCheckedChange={(value) => {
+              table.toggleAllPageRowsSelected(!!value)
+            }}
+            aria-label={t('table.selectAll')}
+            className="translate-y-[2px]"
+          />
+        ),
+        cell: ({ row }) => (
+          <Checkbox
+            checked={row.getIsSelected()}
+            onCheckedChange={(value) => {
+              row.toggleSelected(!!value)
+            }}
+            aria-label={t('table.selectRow')}
+            className="translate-y-[2px]"
+          />
+        ),
+      },
       {
         accessorKey: 'proxy_username',
         meta: { label: t('users.columns.proxyUsername') },
@@ -325,6 +479,78 @@ export function UsersPage() {
           <DataTableColumnHeader column={column} title={t('users.columns.grantedNodes')} />
         ),
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.granted_node_count}</span>,
+      },
+      {
+        id: 'active_devices',
+        accessorFn: (row) => row.active_devices,
+        meta: { label: t('users.columns.activeDevices') },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title={t('users.columns.activeDevices')} />
+        ),
+        cell: ({ row }) => {
+          const u = row.original
+          const overLimit = u.max_devices !== null && u.active_devices > u.max_devices
+          const atLimit = u.max_devices !== null && u.active_devices === u.max_devices
+          const toneClass = overLimit
+            ? 'text-destructive border-destructive/50 bg-destructive/10'
+            : atLimit
+              ? 'text-amber-600 dark:text-amber-400 border-amber-500/40 bg-amber-500/10'
+              : u.active_devices > 0
+                ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+                : 'text-muted-foreground border-transparent'
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                setSessionTarget(u)
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-xs transition-colors hover:bg-muted ${toneClass}`}
+              title={t('users.sessionsDialog.title', { name: u.display_name })}
+            >
+              <Laptop className="size-3.5 shrink-0" />
+              <span>
+                {u.active_devices} / {u.max_devices ?? '∞'}
+              </span>
+            </button>
+          )
+        },
+      },
+      {
+        id: 'active_connections',
+        accessorFn: (row) => row.active_connections,
+        meta: { label: t('users.columns.activeConnections') },
+        header: ({ column }) => (
+          <DataTableColumnHeader column={column} title={t('users.columns.activeConnections')} />
+        ),
+        cell: ({ row }) => {
+          const u = row.original
+          const overLimit = u.max_connections !== null && u.active_connections > u.max_connections
+          const nearLimit =
+            !overLimit &&
+            u.max_connections !== null &&
+            u.active_connections >= Math.ceil(u.max_connections * 0.9)
+          const toneClass = overLimit
+            ? 'text-destructive font-semibold'
+            : nearLimit
+              ? 'text-amber-600 dark:text-amber-400 font-medium'
+              : u.active_connections > 0
+                ? 'text-foreground'
+                : 'text-muted-foreground'
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                setSessionTarget(u)
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1.5 font-mono text-xs hover:underline ${toneClass}`}
+            >
+              <Activity className="size-3.5 shrink-0" />
+              <span>
+                {u.active_connections} / {u.max_connections ?? '∞'}
+              </span>
+            </button>
+          )
+        },
       },
       {
         id: 'month_traffic',
@@ -444,6 +670,113 @@ export function UsersPage() {
     [t],
   )
 
+  const renderBulkActions = (table: ReactTable<UserSummary>) => {
+    const selectedIds = table.getFilteredSelectedRowModel().rows.map((r) => r.original.id)
+    return (
+      <DataTableBulkActions table={table} entityName={t('users.entityName')}>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline" className="h-8 gap-1" disabled={batchMutation.isPending}>
+              <ArrowLeftRight className="size-3.5" />
+              <span>{t('users.bulk.accountType')}</span>
+              <ChevronDown className="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="center">
+            <DropdownMenuItem
+              onClick={() => {
+                batchMutation.mutate(
+                  { user_ids: selectedIds, action: 'set_account_type', account_type: 'user' },
+                  {
+                    onSuccess: () => {
+                      table.resetRowSelection()
+                    },
+                  },
+                )
+              }}
+            >
+              <User className="size-4" />
+              <span>{t('users.bulk.setAsUser')}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                batchMutation.mutate(
+                  { user_ids: selectedIds, action: 'set_account_type', account_type: 'relay' },
+                  {
+                    onSuccess: () => {
+                      table.resetRowSelection()
+                    },
+                  },
+                )
+              }}
+            >
+              <ArrowLeftRight className="size-4" />
+              <span>{t('users.bulk.setAsRelay')}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-8 gap-1"
+          disabled={batchMutation.isPending}
+          onClick={() => {
+            batchMutation.mutate(
+              { user_ids: selectedIds, action: 'enable_proxy' },
+              {
+                onSuccess: () => {
+                  table.resetRowSelection()
+                },
+              },
+            )
+          }}
+        >
+          <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span>{t('users.bulk.enable')}</span>
+        </Button>
+
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-8 gap-1"
+          disabled={batchMutation.isPending}
+          onClick={() => {
+            batchMutation.mutate(
+              { user_ids: selectedIds, action: 'disable_proxy' },
+              {
+                onSuccess: () => {
+                  table.resetRowSelection()
+                },
+              },
+            )
+          }}
+        >
+          <Ban className="size-3.5 text-amber-600 dark:text-amber-400" />
+          <span>{t('users.bulk.disable')}</span>
+        </Button>
+
+        <Button
+          size="sm"
+          variant="destructive"
+          className="h-8 gap-1"
+          disabled={batchMutation.isPending}
+          onClick={() => {
+            setBulkDeleteState({
+              ids: selectedIds,
+              resetSelection: () => {
+                table.resetRowSelection()
+              },
+            })
+          }}
+        >
+          <Trash2 className="size-3.5" />
+          <span>{t('users.bulk.delete')}</span>
+        </Button>
+      </DataTableBulkActions>
+    )
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -459,6 +792,8 @@ export function UsersPage() {
             setProxyUsername('')
             setProxyUuid('')
             setProxyPassword('')
+            setCreateMaxDevices('')
+            setCreateMaxConnections('')
             setCreateNodeIds([])
             setCreateOpen(true)
           }}
@@ -474,6 +809,9 @@ export function UsersPage() {
         isLoading={isLoading}
         searchPlaceholder={t('users.searchPlaceholder')}
         filters={filters}
+        enableRowSelection
+        getRowId={(row) => row.id}
+        renderBulkActions={renderBulkActions}
       />
 
       {/* Edit User & Node Grants Dialog */}
@@ -526,6 +864,35 @@ export function UsersPage() {
                     <SelectItem value="relay">{t('users.accountTypes.relay')}</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="space-y-1">
+                <Label>{t('users.limits.maxDevices')}</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={editMaxDevices}
+                  onChange={(e) => {
+                    setEditMaxDevices(e.target.value)
+                  }}
+                  placeholder={t('users.limits.unlimitedPlaceholder')}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>{t('users.limits.maxConnections')}</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={editMaxConnections}
+                  onChange={(e) => {
+                    setEditMaxConnections(e.target.value)
+                  }}
+                  placeholder={t('users.limits.unlimitedPlaceholder')}
+                />
               </div>
             </div>
 
@@ -727,6 +1094,35 @@ export function UsersPage() {
                 />
               </div>
 
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="space-y-1">
+                  <Label>{t('users.limits.maxDevices')}</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={createMaxDevices}
+                    onChange={(e) => {
+                      setCreateMaxDevices(e.target.value)
+                    }}
+                    placeholder={t('users.limits.unlimitedPlaceholder')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>{t('users.limits.maxConnections')}</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={createMaxConnections}
+                    onChange={(e) => {
+                      setCreateMaxConnections(e.target.value)
+                    }}
+                    placeholder={t('users.limits.unlimitedPlaceholder')}
+                  />
+                </div>
+              </div>
+
               <div className="space-y-1.5">
                 <Label>{t('users.createDialog.authorizedNodes')}</Label>
                 <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border p-2">
@@ -822,6 +1218,119 @@ export function UsersPage() {
           }
         }}
       />
+
+      {/* Bulk Delete Confirm */}
+      <ConfirmDialog
+        open={bulkDeleteState !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setBulkDeleteState(null)
+        }}
+        title={t('users.bulk.deleteConfirmTitle', { count: bulkDeleteState?.ids.length ?? 0 })}
+        desc={t('users.bulk.deleteConfirmDesc')}
+        confirmText={t('users.bulk.deleteConfirmBtn')}
+        destructive
+        isLoading={batchMutation.isPending}
+        handleConfirm={() => {
+          if (bulkDeleteState) {
+            batchMutation.mutate(
+              { user_ids: bulkDeleteState.ids, action: 'delete' },
+              {
+                onSuccess: () => {
+                  bulkDeleteState.resetSelection()
+                },
+              },
+            )
+          }
+        }}
+      />
+
+      {/* Active Devices & Sessions Dialog */}
+      <Dialog
+        open={sessionTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setSessionTarget(null)
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Laptop className="size-4" />
+              <span>{t('users.sessionsDialog.title', { name: sessionTarget?.display_name ?? '' })}</span>
+            </DialogTitle>
+            <DialogDescription>
+              {sessionTarget?.proxy_username} · {t('users.sessionsDialog.desc')}
+            </DialogDescription>
+          </DialogHeader>
+
+          {sessionsLoading ? (
+            <div className="text-muted-foreground py-8 text-center text-sm">
+              {t('users.grantsDialog.loadingDetails')}
+            </div>
+          ) : userSessions.length === 0 ? (
+            <div className="text-muted-foreground rounded-md border py-8 text-center text-sm">
+              {t('users.sessionsDialog.empty')}
+            </div>
+          ) : (
+            <div className="max-h-80 overflow-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('users.sessionsDialog.node')}</TableHead>
+                    <TableHead>{t('users.sessionsDialog.clientIp')}</TableHead>
+                    <TableHead>{t('users.sessionsDialog.connections')}</TableHead>
+                    <TableHead>{t('users.sessionsDialog.lastSeen')}</TableHead>
+                    <TableHead className="text-right">{t('common.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {userSessions.map((sess) => (
+                    <TableRow key={`${sess.node_id}-${sess.client_ip}`}>
+                      <TableCell className="font-medium">{sess.node_name}</TableCell>
+                      <TableCell className="font-mono text-xs">{sess.client_ip || '—'}</TableCell>
+                      <TableCell className="font-mono text-xs">{sess.connection_count}</TableCell>
+                      <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
+                        {formatDateTime(sess.last_seen_at, i18n.language)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {sess.client_ip ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive h-7 px-2 text-xs"
+                            disabled={kickIpMutation.isPending}
+                            onClick={() => {
+                              if (!sessionTarget) return
+                              kickIpMutation.mutate({
+                                userId: sessionTarget.id,
+                                nodeId: sess.node_id,
+                                clientIp: sess.client_ip,
+                              })
+                            }}
+                          >
+                            <UserX className="size-3.5" />
+                            <span>{t('users.sessionsDialog.kickIp')}</span>
+                          </Button>
+                        ) : null}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setSessionTarget(null)
+              }}
+            >
+              {t('common.done')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

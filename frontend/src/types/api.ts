@@ -103,6 +103,10 @@ export interface UserSummary {
   proxy_enabled: boolean
   proxy_username: string
   granted_node_count: number
+  active_devices: number
+  active_connections: number
+  max_devices: number | null
+  max_connections: number | null
   month_uplink_bytes: number
   month_downlink_bytes: number
   created_at: string
@@ -120,8 +124,24 @@ export interface UserDetail {
   proxy_username: string
   proxy_uuid: string
   sub_token: string
+  max_devices: number | null
+  max_connections: number | null
   node_ids: string[]
   group_ids: string[]
+}
+
+export interface UserSessionRow {
+  node_id: string
+  node_name: string
+  client_ip: string
+  connection_count: number
+  first_seen_at: string
+  last_seen_at: string
+}
+
+export interface BatchUsersResponse {
+  affected_count: number
+  notified_nodes: number
 }
 
 export interface AnalyticsOverview {

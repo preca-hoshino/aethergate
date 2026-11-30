@@ -1,13 +1,13 @@
 //! Panel REST API (`/api/v1/*`) for admin management, 4-protocol node builder,
 //! 3D monthly traffic analytics, audit logs, and user self-service portal.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -26,6 +26,37 @@ use crate::subscription::{
     RenderedSubscriptionLink, load_authorized_inbounds_for_user, render_inbound_uri,
 };
 use crate::telemetry::{month_utc_bounds, parse_stat_month};
+
+/// Tri-state JSON field distinguishing omitted (`Unchanged`), `null` (`Clear`), and integer (`Set`).
+#[derive(Debug, Default)]
+pub enum TriStateLimit {
+    /// Field was omitted from the request payload.
+    #[default]
+    Unchanged,
+    /// Field was explicitly set to `null` (clear limit).
+    Clear,
+    /// Field was set to a positive integer limit.
+    Set(i32),
+}
+
+/// Deserializes a tri-state JSON integer limit field.
+fn deserialize_tri_state_limit<'de, D>(deserializer: D) -> Result<TriStateLimit, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<i32>::deserialize(deserializer)
+        .map(|opt| opt.map_or(TriStateLimit::Clear, TriStateLimit::Set))
+}
+
+/// Validates an optional positive integer limit (`>= 1`).
+fn validate_limit_opt(value: Option<i32>, field: &str) -> AppResult<()> {
+    if let Some(v) = value
+        && v < 1
+    {
+        return Err(AppError::BadRequest(format!("{field} must be >= 1")));
+    }
+    Ok(())
+}
 
 /// Common `?month=YYYY-MM` query parameter for monthly statistics endpoints.
 #[derive(Debug, Deserialize)]
@@ -909,6 +940,8 @@ pub async fn issue_node_command(
             command_id,
             action: req.action.clone(),
             proxy_username: req.proxy_username.clone(),
+            target_ips: Vec::new(),
+            max_connections: None,
         },
     );
 
@@ -1141,6 +1174,14 @@ pub struct UserSummaryDto {
     pub proxy_username: String,
     /// Direct + group granted node count.
     pub granted_node_count: i64,
+    /// Current active device (unique source IP) count across online nodes.
+    pub active_devices: i64,
+    /// Current active connection count across online nodes.
+    pub active_connections: i64,
+    /// Configured maximum concurrent devices (`None` = unlimited).
+    pub max_devices: Option<i32>,
+    /// Configured maximum concurrent connections (`None` = unlimited).
+    pub max_connections: Option<i32>,
     /// Current month uplink bytes.
     pub month_uplink_bytes: i64,
     /// Current month downlink bytes.
@@ -1163,6 +1204,10 @@ pub struct AdminCreateUserRequest {
     pub proxy_uuid: Option<Uuid>,
     /// Optional explicit proxy password (used for zero-downtime legacy credential bridging).
     pub proxy_password: Option<String>,
+    /// Optional concurrent device limit (`>= 1`).
+    pub max_devices: Option<i32>,
+    /// Optional concurrent connection limit (`>= 1`).
+    pub max_connections: Option<i32>,
     /// Initial granted node IDs.
     #[serde(default)]
     pub node_ids: Vec<Uuid>,
@@ -1182,6 +1227,8 @@ pub async fn admin_create_user(
     if req.display_name.trim().is_empty() {
         return Err(AppError::BadRequest("display_name is required".to_owned()));
     }
+    validate_limit_opt(req.max_devices, "max_devices")?;
+    validate_limit_opt(req.max_connections, "max_connections")?;
     let account_type = if req.account_type == "relay" {
         "relay"
     } else {
@@ -1211,9 +1258,10 @@ pub async fn admin_create_user(
         r"
         INSERT INTO users (
             id, oidc_subject, display_name, role, account_type, panel_status,
-            proxy_enabled, proxy_username, proxy_uuid, proxy_password, sub_token
+            proxy_enabled, proxy_username, proxy_uuid, proxy_password, sub_token,
+            max_devices, max_connections
         )
-        VALUES ($1, $2, $3, 'user', $4, 'active', TRUE, $5, $6, $7, $8)
+        VALUES ($1, $2, $3, 'user', $4, 'active', TRUE, $5, $6, $7, $8, $9, $10)
         ",
     )
     .bind(user_id)
@@ -1224,6 +1272,8 @@ pub async fn admin_create_user(
     .bind(proxy_uuid)
     .bind(&proxy_password)
     .bind(&sub_token)
+    .bind(req.max_devices)
+    .bind(req.max_connections)
     .execute(&state.db)
     .await?;
 
@@ -1274,7 +1324,7 @@ pub async fn list_users(
         r"
         SELECT
             u.id, u.display_name, u.email, u.avatar_url, u.role, u.account_type, u.panel_status,
-            u.proxy_enabled, u.proxy_username, u.created_at,
+            u.proxy_enabled, u.proxy_username, u.max_devices, u.max_connections, u.created_at,
             COALESCE((
                 SELECT COUNT(DISTINCT node_id)::bigint FROM (
                     SELECT node_id FROM user_node_grants ung WHERE ung.user_id = u.id
@@ -1285,11 +1335,25 @@ pub async fn list_users(
                     WHERE ungg.user_id = u.id
                 ) g
             ), 0) AS granted_node_count,
+            COALESCE(sess.active_devices, 0) AS active_devices,
+            COALESCE(sess.active_connections, 0) AS active_connections,
             CASE WHEN u.account_type = 'user' THEN COALESCE(umt.uplink_bytes, 0) ELSE 0 END AS month_uplink_bytes,
             CASE WHEN u.account_type = 'user' THEN COALESCE(umt.downlink_bytes, 0) ELSE 0 END AS month_downlink_bytes
         FROM users u
         LEFT JOIN user_monthly_traffic umt
             ON umt.user_id = u.id AND umt.stat_month = $1
+        LEFT JOIN (
+            SELECT
+                s.user_id,
+                COUNT(DISTINCT NULLIF(s.client_ip, '')) FILTER (
+                    WHERE s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+                )::bigint AS active_devices,
+                COALESCE(SUM(s.connection_count), 0)::bigint AS active_connections
+            FROM user_node_sessions s
+            JOIN nodes n ON n.id = s.node_id
+            WHERE n.status = 'online'
+            GROUP BY s.user_id
+        ) sess ON sess.user_id = u.id
         WHERE u.deleted_at IS NULL
         ORDER BY u.created_at DESC
         ",
@@ -1326,6 +1390,10 @@ pub struct UserDetailDto {
     pub proxy_uuid: Uuid,
     /// Subscription token.
     pub sub_token: String,
+    /// Configured maximum concurrent devices (`None` = unlimited).
+    pub max_devices: Option<i32>,
+    /// Configured maximum concurrent connections (`None` = unlimited).
+    pub max_connections: Option<i32>,
     /// Directly granted node IDs.
     pub node_ids: Vec<Uuid>,
     /// Granted node group IDs.
@@ -1357,6 +1425,10 @@ struct UserRecordRow {
     proxy_uuid: Uuid,
     /// Subscription token.
     sub_token: String,
+    /// Concurrent device limit.
+    max_devices: Option<i32>,
+    /// Concurrent connection limit.
+    max_connections: Option<i32>,
 }
 
 /// `GET /api/v1/users/{id}`
@@ -1368,7 +1440,7 @@ pub async fn get_user_detail(
     let u = sqlx::query_as::<_, UserRecordRow>(
         r"
         SELECT id, display_name, email, avatar_url, role, account_type, panel_status, proxy_enabled,
-               proxy_username, proxy_uuid, sub_token
+               proxy_username, proxy_uuid, sub_token, max_devices, max_connections
         FROM users WHERE id = $1 AND deleted_at IS NULL
         ",
     )
@@ -1400,6 +1472,8 @@ pub async fn get_user_detail(
         proxy_username: u.proxy_username,
         proxy_uuid: u.proxy_uuid,
         sub_token: u.sub_token,
+        max_devices: u.max_devices,
+        max_connections: u.max_connections,
         node_ids,
         group_ids,
     }))
@@ -1418,15 +1492,52 @@ pub struct UpdateUserRequest {
     pub panel_status: Option<String>,
     /// Updated proxy access flag.
     pub proxy_enabled: Option<bool>,
+    /// Updated max devices (`null` clears limit; omitted preserves current value).
+    #[serde(default, deserialize_with = "deserialize_tri_state_limit")]
+    pub max_devices: TriStateLimit,
+    /// Updated max connections (`null` clears limit; omitted preserves current value).
+    #[serde(default, deserialize_with = "deserialize_tri_state_limit")]
+    pub max_connections: TriStateLimit,
 }
 
-/// `PATCH /api/v1/users/{id}`
-pub async fn update_user(
-    State(state): State<AppState>,
-    AdminUser(admin): AdminUser,
-    Path(user_id): Path<Uuid>,
-    Json(req): Json<UpdateUserRequest>,
-) -> AppResult<StatusCode> {
+/// Validated fields extracted from [`UpdateUserRequest`].
+struct ValidatedUserUpdate {
+    /// Display name override.
+    display_name: Option<String>,
+    /// Role override.
+    role: Option<String>,
+    /// Account type override.
+    account_type: Option<String>,
+    /// Panel status override.
+    panel_status: Option<String>,
+    /// Proxy enabled override.
+    proxy_enabled: Option<bool>,
+    /// Whether `max_devices` should be updated.
+    update_max_devices: bool,
+    /// New `max_devices` value (`None` clears it).
+    max_devices_val: Option<i32>,
+    /// Whether `max_connections` should be updated.
+    update_max_connections: bool,
+    /// New `max_connections` value (`None` clears it).
+    max_connections_val: Option<i32>,
+    /// Whether node access state changed.
+    access_changed: bool,
+}
+
+/// Resolves a [`TriStateLimit`] into `(should_update, value)` after validating positive integers.
+fn resolve_tri_state_limit(limit: &TriStateLimit, field: &str) -> AppResult<(bool, Option<i32>)> {
+    match limit {
+        TriStateLimit::Unchanged => Ok((false, None)),
+        TriStateLimit::Clear => Ok((true, None)),
+        TriStateLimit::Set(v) => {
+            validate_limit_opt(Some(*v), field)?;
+            Ok((true, Some(*v)))
+        }
+    }
+}
+
+/// Validates and normalizes [`UpdateUserRequest`] fields.
+fn validate_user_update(req: UpdateUserRequest) -> AppResult<ValidatedUserUpdate> {
     let account_type = match req.account_type.as_deref() {
         None => None,
         Some("user") => Some("user".to_owned()),
@@ -1457,7 +1568,6 @@ pub async fn update_user(
             ));
         }
     };
-
     let display_name = match req.display_name {
         None => None,
         Some(name) => {
@@ -1470,8 +1580,34 @@ pub async fn update_user(
             Some(trimmed.to_owned())
         }
     };
-
+    let (update_max_devices, max_devices_val) =
+        resolve_tri_state_limit(&req.max_devices, "max_devices")?;
+    let (update_max_connections, max_connections_val) =
+        resolve_tri_state_limit(&req.max_connections, "max_connections")?;
     let access_changed = role.is_some() || panel_status.is_some() || req.proxy_enabled.is_some();
+
+    Ok(ValidatedUserUpdate {
+        display_name,
+        role,
+        account_type,
+        panel_status,
+        proxy_enabled: req.proxy_enabled,
+        update_max_devices,
+        max_devices_val,
+        update_max_connections,
+        max_connections_val,
+        access_changed,
+    })
+}
+
+/// `PATCH /api/v1/users/{id}`
+pub async fn update_user(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(user_id): Path<Uuid>,
+    Json(req): Json<UpdateUserRequest>,
+) -> AppResult<StatusCode> {
+    let parsed = validate_user_update(req)?;
 
     let row = sqlx::query_as::<_, (String, bool, String, String)>(
         r"
@@ -1481,24 +1617,30 @@ pub async fn update_user(
             panel_status = COALESCE($4, panel_status),
             proxy_enabled = COALESCE($5, proxy_enabled),
             account_type = COALESCE($6, account_type),
+            max_devices = CASE WHEN $7 THEN $8 ELSE max_devices END,
+            max_connections = CASE WHEN $9 THEN $10 ELSE max_connections END,
             updated_at = NOW()
         WHERE id = $1 AND deleted_at IS NULL
         RETURNING proxy_username, (proxy_enabled AND panel_status = 'active'), panel_status, account_type
         ",
     )
     .bind(user_id)
-    .bind(display_name)
-    .bind(role)
-    .bind(panel_status)
-    .bind(req.proxy_enabled)
-    .bind(account_type)
+    .bind(parsed.display_name)
+    .bind(parsed.role)
+    .bind(parsed.panel_status)
+    .bind(parsed.proxy_enabled)
+    .bind(parsed.account_type)
+    .bind(parsed.update_max_devices)
+    .bind(parsed.max_devices_val)
+    .bind(parsed.update_max_connections)
+    .bind(parsed.max_connections_val)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
 
     let (proxy_username, is_active_proxy, _, updated_account_type) = row;
     let op = if is_active_proxy { "upsert" } else { "revoke" };
-    if access_changed {
+    if parsed.access_changed {
         let granted_nodes = list_user_granted_node_ids(&state, user_id).await?;
         emit_user_deltas(&state, &granted_nodes, op, user_id, &proxy_username).await?;
     }
@@ -1509,7 +1651,11 @@ pub async fn update_user(
         "user.update",
         "user",
         Some(&user_id.to_string()),
-        json!({ "op": op, "account_type": updated_account_type }),
+        json!({
+            "op": op,
+            "account_type": updated_account_type,
+            "limits_updated": parsed.update_max_devices || parsed.update_max_connections
+        }),
     )
     .await?;
 
@@ -1736,12 +1882,86 @@ pub async fn reset_user_sub_token(
     Ok(Json(json!({ "sub_token": new_token })))
 }
 
-/// `POST /api/v1/users/{id}/kick` - kicks user's live proxy connections across all granted nodes.
+/// Optional filter payload for `POST /api/v1/users/{id}/kick`.
+#[derive(Debug, Default, Deserialize)]
+pub struct KickUserRequest {
+    /// Optional physical node UUID to target.
+    pub node_id: Option<Uuid>,
+    /// Optional client source IP to disconnect.
+    pub client_ip: Option<String>,
+}
+
+/// Active per-node client session row returned by `GET /api/v1/users/{id}/sessions`.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct UserSessionDto {
+    /// Physical node UUID.
+    pub node_id: Uuid,
+    /// Node display name.
+    pub node_name: String,
+    /// Normalized client source IP.
+    pub client_ip: String,
+    /// Active connection count.
+    pub connection_count: i32,
+    /// First observed timestamp.
+    pub first_seen_at: DateTime<Utc>,
+    /// Most recent heartbeat timestamp.
+    pub last_seen_at: DateTime<Utc>,
+}
+
+/// `GET /api/v1/users/{id}/sessions` - lists active device IPs and connection counts per node.
+pub async fn list_user_sessions(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(user_id): Path<Uuid>,
+) -> AppResult<Json<Vec<UserSessionDto>>> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL)",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound("user not found".to_owned()));
+    }
+
+    let rows = sqlx::query_as::<_, UserSessionDto>(
+        r"
+        SELECT
+            s.node_id,
+            n.name AS node_name,
+            s.client_ip,
+            s.connection_count,
+            s.first_seen_at,
+            s.last_seen_at
+        FROM user_node_sessions s
+        JOIN nodes n ON n.id = s.node_id
+        WHERE s.user_id = $1
+          AND n.status = 'online'
+          AND (s.connection_count > 0 OR s.last_seen_at >= NOW() - INTERVAL '90 seconds')
+        ORDER BY s.connection_count DESC, s.last_seen_at DESC, s.client_ip ASC
+        ",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+/// `POST /api/v1/users/{id}/kick` - kicks user's live proxy connections across granted nodes (optionally filtered by node/IP).
 pub async fn kick_user_connections(
     State(state): State<AppState>,
     AdminUser(admin): AdminUser,
     Path(user_id): Path<Uuid>,
+    body: axum::body::Bytes,
 ) -> AppResult<Json<Value>> {
+    let req: KickUserRequest = if body.is_empty() {
+        KickUserRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| AppError::BadRequest(format!("invalid kick payload: {e}")))?
+    };
+
     let proxy_username: String =
         sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1 AND deleted_at IS NULL")
             .bind(user_id)
@@ -1749,16 +1969,34 @@ pub async fn kick_user_connections(
             .await?
             .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
 
-    let granted_ids = list_user_granted_node_ids(&state, user_id).await?;
-    let node_ids = resolve_physical_node_ids(&state, &granted_ids).await?;
+    let node_ids = if let Some(target_nid) = req.node_id {
+        vec![resolve_physical_node_id(&state, target_nid).await?]
+    } else {
+        let granted_ids = list_user_granted_node_ids(&state, user_id).await?;
+        resolve_physical_node_ids(&state, &granted_ids).await?
+    };
+
+    let target_ips: Vec<String> = req
+        .client_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![s.to_owned()])
+        .unwrap_or_default();
+
     for &nid in &node_ids {
         let cmd_id = Uuid::new_v4();
+        let payload = if target_ips.is_empty() {
+            json!({ "proxy_username": proxy_username })
+        } else {
+            json!({ "proxy_username": proxy_username, "target_ips": target_ips })
+        };
         sqlx::query(
             "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
         )
         .bind(cmd_id)
         .bind(nid)
-        .bind(json!({ "proxy_username": proxy_username }))
+        .bind(payload)
         .execute(&state.db)
         .await?;
 
@@ -1768,8 +2006,27 @@ pub async fn kick_user_connections(
                 command_id: cmd_id,
                 action: "kick_user".to_owned(),
                 proxy_username: Some(proxy_username.clone()),
+                target_ips: target_ips.clone(),
+                max_connections: None,
             },
         );
+    }
+
+    if !target_ips.is_empty() {
+        sqlx::query(
+            "DELETE FROM user_node_sessions WHERE user_id = $1 AND node_id = ANY($2) AND client_ip = ANY($3)",
+        )
+        .bind(user_id)
+        .bind(&node_ids)
+        .bind(&target_ips)
+        .execute(&state.db)
+        .await?;
+    } else if !node_ids.is_empty() {
+        sqlx::query("DELETE FROM user_node_sessions WHERE user_id = $1 AND node_id = ANY($2)")
+            .bind(user_id)
+            .bind(&node_ids)
+            .execute(&state.db)
+            .await?;
     }
 
     record_audit_log(
@@ -1778,7 +2035,7 @@ pub async fn kick_user_connections(
         "user.kick",
         "user",
         Some(&user_id.to_string()),
-        json!({ "node_count": node_ids.len() }),
+        json!({ "node_count": node_ids.len(), "target_ips": target_ips }),
     )
     .await?;
 
@@ -1809,6 +2066,10 @@ pub async fn delete_user(
 
     let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_node_sessions WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
@@ -1857,6 +2118,8 @@ pub async fn delete_user(
                 command_id: cmd_id,
                 action: "kick_user".to_owned(),
                 proxy_username: Some(proxy_username.clone()),
+                target_ips: Vec::new(),
+                max_connections: None,
             },
         );
     }
@@ -1872,6 +2135,393 @@ pub async fn delete_user(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Request payload for `POST /api/v1/users/batch`.
+#[derive(Debug, Deserialize)]
+pub struct BatchUsersRequest {
+    /// Target user UUIDs.
+    pub user_ids: Vec<Uuid>,
+    /// Batch action (`set_account_type`, `enable_proxy`, `disable_proxy`, or `delete`).
+    pub action: String,
+    /// Target account type when `action == "set_account_type"`.
+    pub account_type: Option<String>,
+}
+
+/// Response payload for `POST /api/v1/users/batch`.
+#[derive(Debug, Serialize)]
+pub struct BatchUsersResponse {
+    /// Number of affected user records.
+    pub affected_count: usize,
+    /// Number of distinct physical nodes notified.
+    pub notified_nodes: usize,
+}
+
+/// Records batched `node_user_deltas` and emits at most one SSE `UserDeltaAvailable` / `ConfigChanged` per physical node.
+async fn emit_bulk_user_deltas(
+    state: &AppState,
+    per_user_granted_nodes: &[(Uuid, String, Vec<Uuid>)],
+    op: &str,
+) -> AppResult<usize> {
+    let mut node_cache: HashMap<Uuid, (Uuid, bool)> = HashMap::new();
+    let mut per_physical_entries: HashMap<Uuid, (bool, Vec<(Uuid, String)>)> = HashMap::new();
+
+    for (user_id, proxy_username, granted_nodes) in per_user_granted_nodes {
+        let mut seen_for_user: HashSet<Uuid> = HashSet::new();
+        for &node_id in granted_nodes {
+            let (target_id, is_logical) = if let Some(&cached) = node_cache.get(&node_id) {
+                cached
+            } else {
+                let resolved: (Uuid, bool) = sqlx::query_as(
+                    "SELECT COALESCE(parent_node_id, id), (parent_node_id IS NOT NULL) FROM nodes WHERE id = $1",
+                )
+                .bind(node_id)
+                .fetch_optional(&state.db)
+                .await?
+                .unwrap_or((node_id, false));
+                node_cache.insert(node_id, resolved);
+                resolved
+            };
+            if !seen_for_user.insert(target_id) {
+                continue;
+            }
+            let entry = per_physical_entries
+                .entry(target_id)
+                .or_insert_with(|| (false, Vec::new()));
+            entry.0 |= is_logical;
+            entry.1.push((*user_id, proxy_username.clone()));
+        }
+    }
+
+    let mut sse_events: Vec<(Uuid, i64, Option<i64>)> =
+        Vec::with_capacity(per_physical_entries.len());
+
+    let mut tx = state.db.begin().await?;
+    for (physical_id, (has_logical, users)) in per_physical_entries {
+        if users.is_empty() {
+            continue;
+        }
+        let delta_len = i64::try_from(users.len()).unwrap_or(1);
+        let max_rev: i64 = sqlx::query_scalar(
+            "UPDATE nodes SET user_revision = user_revision + $2, updated_at = NOW() WHERE id = $1 RETURNING user_revision",
+        )
+        .bind(physical_id)
+        .bind(delta_len)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let start_rev = max_rev.saturating_sub(delta_len).saturating_add(1);
+        let mut revs = Vec::with_capacity(users.len());
+        let mut uids = Vec::with_capacity(users.len());
+        let mut names = Vec::with_capacity(users.len());
+        for (idx, (uid, name)) in users.into_iter().enumerate() {
+            let offset = i64::try_from(idx).unwrap_or(0);
+            revs.push(start_rev.saturating_add(offset));
+            uids.push(uid);
+            names.push(name);
+        }
+
+        sqlx::query(
+            r"
+            INSERT INTO node_user_deltas (node_id, rev, op, user_id, proxy_username)
+            SELECT $1, v.rev, $2, v.uid, v.uname
+            FROM UNNEST($3::bigint[], $4::uuid[], $5::text[]) AS v(rev, uid, uname)
+            ",
+        )
+        .bind(physical_id)
+        .bind(op)
+        .bind(&revs)
+        .bind(&uids)
+        .bind(&names)
+        .execute(&mut *tx)
+        .await?;
+
+        let cfg_rev = if has_logical {
+            let rev: i64 = sqlx::query_scalar(
+                "UPDATE nodes SET config_revision = config_revision + 1 WHERE id = $1 RETURNING config_revision",
+            )
+            .bind(physical_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            Some(rev)
+        } else {
+            None
+        };
+
+        sse_events.push((physical_id, max_rev, cfg_rev));
+    }
+    tx.commit().await?;
+
+    let notified = sse_events.len();
+    for (physical_id, user_rev, cfg_rev) in sse_events {
+        state.push_node_event(
+            physical_id,
+            NodeSseEvent::UserDeltaAvailable {
+                user_revision: user_rev,
+            },
+        );
+        if let Some(config_revision) = cfg_rev {
+            state.push_node_event(physical_id, NodeSseEvent::ConfigChanged { config_revision });
+        }
+    }
+
+    Ok(notified)
+}
+
+/// Dispatches `kick_user` commands for multiple users across their granted physical nodes.
+async fn kick_bulk_users(
+    state: &AppState,
+    user_grants: &[(Uuid, String, Vec<Uuid>)],
+) -> AppResult<()> {
+    for (_, proxy_username, granted_nodes) in user_grants {
+        let physical_nodes = resolve_physical_node_ids(state, granted_nodes).await?;
+        for nid in physical_nodes {
+            let cmd_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
+            )
+            .bind(cmd_id)
+            .bind(nid)
+            .bind(json!({ "proxy_username": proxy_username }))
+            .execute(&state.db)
+            .await?;
+
+            state.push_node_event(
+                nid,
+                NodeSseEvent::CommandIssued {
+                    command_id: cmd_id,
+                    action: "kick_user".to_owned(),
+                    proxy_username: Some(proxy_username.clone()),
+                    target_ips: Vec::new(),
+                    max_connections: None,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `POST /api/v1/users/batch` - applies a bulk action across selected users with coalesced node notifications.
+pub async fn batch_users_action(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Json(req): Json<BatchUsersRequest>,
+) -> AppResult<Json<BatchUsersResponse>> {
+    let mut seen = HashSet::new();
+    let user_ids: Vec<Uuid> = req
+        .user_ids
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if user_ids.is_empty() {
+        return Err(AppError::BadRequest("user_ids cannot be empty".to_owned()));
+    }
+
+    let resp = match req.action.as_str() {
+        "set_account_type" => {
+            batch_set_account_type(&state, admin.id, &user_ids, req.account_type.as_deref()).await?
+        }
+        "enable_proxy" => batch_toggle_proxy(&state, admin.id, &user_ids, true).await?,
+        "disable_proxy" => batch_toggle_proxy(&state, admin.id, &user_ids, false).await?,
+        "delete" => batch_delete_users(&state, admin.id, &user_ids).await?,
+        _ => {
+            return Err(AppError::BadRequest(
+                "action must be 'set_account_type', 'enable_proxy', 'disable_proxy', or 'delete'"
+                    .to_owned(),
+            ));
+        }
+    };
+
+    Ok(Json(resp))
+}
+
+/// Switches `account_type` across multiple users without disturbing proxy nodes.
+async fn batch_set_account_type(
+    state: &AppState,
+    admin_id: Uuid,
+    user_ids: &[Uuid],
+    raw_type: Option<&str>,
+) -> AppResult<BatchUsersResponse> {
+    let account_type = match raw_type {
+        Some("user") => "user",
+        Some("relay") => "relay",
+        _ => {
+            return Err(AppError::BadRequest(
+                "account_type must be 'user' or 'relay'".to_owned(),
+            ));
+        }
+    };
+    let res = sqlx::query(
+        "UPDATE users SET account_type = $2, updated_at = NOW() WHERE id = ANY($1) AND deleted_at IS NULL",
+    )
+    .bind(user_ids)
+    .bind(account_type)
+    .execute(&state.db)
+    .await?;
+    let affected_count = usize::try_from(res.rows_affected()).unwrap_or(0);
+
+    record_audit_log(
+        state,
+        admin_id,
+        "user.batch.set_account_type",
+        "user",
+        None,
+        json!({ "user_ids": user_ids, "account_type": account_type, "affected_count": affected_count }),
+    )
+    .await?;
+
+    Ok(BatchUsersResponse {
+        affected_count,
+        notified_nodes: 0,
+    })
+}
+
+/// Enables or disables proxy access across multiple users with coalesced per-node deltas.
+async fn batch_toggle_proxy(
+    state: &AppState,
+    admin_id: Uuid,
+    user_ids: &[Uuid],
+    enabling: bool,
+) -> AppResult<BatchUsersResponse> {
+    let rows: Vec<(Uuid, String)> = if enabling {
+        sqlx::query_as(
+            r"
+            UPDATE users
+            SET proxy_enabled = TRUE, panel_status = 'active', updated_at = NOW()
+            WHERE id = ANY($1) AND deleted_at IS NULL
+            RETURNING id, proxy_username
+            ",
+        )
+        .bind(user_ids)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as(
+            r"
+            UPDATE users
+            SET proxy_enabled = FALSE, updated_at = NOW()
+            WHERE id = ANY($1) AND deleted_at IS NULL
+            RETURNING id, proxy_username
+            ",
+        )
+        .bind(user_ids)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    let mut user_grants = Vec::with_capacity(rows.len());
+    for (uid, uname) in &rows {
+        let granted = list_user_granted_node_ids(state, *uid).await?;
+        user_grants.push((*uid, uname.clone(), granted));
+    }
+
+    let op = if enabling { "upsert" } else { "revoke" };
+    let notified_nodes = emit_bulk_user_deltas(state, &user_grants, op).await?;
+
+    if !enabling && !rows.is_empty() {
+        sqlx::query("DELETE FROM user_node_sessions WHERE user_id = ANY($1)")
+            .bind(user_ids)
+            .execute(&state.db)
+            .await?;
+        kick_bulk_users(state, &user_grants).await?;
+    }
+
+    let affected_count = rows.len();
+    record_audit_log(
+        state,
+        admin_id,
+        if enabling {
+            "user.batch.enable_proxy"
+        } else {
+            "user.batch.disable_proxy"
+        },
+        "user",
+        None,
+        json!({ "user_ids": user_ids, "affected_count": affected_count, "notified_nodes": notified_nodes }),
+    )
+    .await?;
+
+    Ok(BatchUsersResponse {
+        affected_count,
+        notified_nodes,
+    })
+}
+
+/// Soft-deletes multiple users in one transaction and emits coalesced revocations + kicks.
+async fn batch_delete_users(
+    state: &AppState,
+    admin_id: Uuid,
+    user_ids: &[Uuid],
+) -> AppResult<BatchUsersResponse> {
+    if user_ids.contains(&admin_id) {
+        return Err(AppError::BadRequest(
+            "cannot delete your own admin account".to_owned(),
+        ));
+    }
+
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, proxy_username FROM users WHERE id = ANY($1) AND deleted_at IS NULL",
+    )
+    .bind(user_ids)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut user_grants = Vec::with_capacity(rows.len());
+    for (uid, uname) in &rows {
+        let granted = list_user_granted_node_ids(state, *uid).await?;
+        user_grants.push((*uid, uname.clone(), granted));
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM user_sessions WHERE user_id = ANY($1)")
+        .bind(user_ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_node_sessions WHERE user_id = ANY($1)")
+        .bind(user_ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_node_grants WHERE user_id = ANY($1)")
+        .bind(user_ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM user_node_group_grants WHERE user_id = ANY($1)")
+        .bind(user_ids)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query(
+        r"
+        UPDATE users
+        SET deleted_at = NOW(),
+            proxy_enabled = FALSE,
+            panel_status = 'disabled',
+            updated_at = NOW()
+        WHERE id = ANY($1) AND deleted_at IS NULL
+        ",
+    )
+    .bind(user_ids)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let notified_nodes = emit_bulk_user_deltas(state, &user_grants, "revoke").await?;
+    kick_bulk_users(state, &user_grants).await?;
+
+    let affected_count = usize::try_from(res.rows_affected()).unwrap_or(0);
+    record_audit_log(
+        state,
+        admin_id,
+        "user.batch.delete",
+        "user",
+        None,
+        json!({ "user_ids": user_ids, "affected_count": affected_count, "notified_nodes": notified_nodes }),
+    )
+    .await?;
+
+    Ok(BatchUsersResponse {
+        affected_count,
+        notified_nodes,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1908,7 +2558,15 @@ pub async fn get_analytics_overview(
     let stat_month = parse_stat_month(query.month.as_deref(), state.stats_tz)?;
 
     let (total_uplink_bytes, total_downlink_bytes) = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT COALESCE(SUM(uplink_bytes), 0)::bigint, COALESCE(SUM(downlink_bytes), 0)::bigint FROM node_monthly_traffic WHERE stat_month = $1",
+        r"
+        SELECT
+            COALESCE(SUM(umt.uplink_bytes), 0)::bigint,
+            COALESCE(SUM(umt.downlink_bytes), 0)::bigint
+        FROM user_monthly_traffic umt
+        JOIN users u ON u.id = umt.user_id
+        WHERE umt.stat_month = $1
+          AND u.account_type = 'user'
+        ",
     )
     .bind(stat_month)
     .fetch_one(&state.db)
