@@ -1285,8 +1285,8 @@ pub async fn list_users(
                     WHERE ungg.user_id = u.id
                 ) g
             ), 0) AS granted_node_count,
-            COALESCE(umt.uplink_bytes, 0) AS month_uplink_bytes,
-            COALESCE(umt.downlink_bytes, 0) AS month_downlink_bytes
+            CASE WHEN u.account_type = 'user' THEN COALESCE(umt.uplink_bytes, 0) ELSE 0 END AS month_uplink_bytes,
+            CASE WHEN u.account_type = 'user' THEN COALESCE(umt.downlink_bytes, 0) ELSE 0 END AS month_downlink_bytes
         FROM users u
         LEFT JOIN user_monthly_traffic umt
             ON umt.user_id = u.id AND umt.stat_month = $1
@@ -1313,6 +1313,8 @@ pub struct UserDetailDto {
     pub avatar_url: Option<String>,
     /// Role.
     pub role: String,
+    /// Account type (`user` or `relay`).
+    pub account_type: String,
     /// Panel status.
     pub panel_status: String,
     /// Proxy enabled flag.
@@ -1342,6 +1344,8 @@ struct UserRecordRow {
     avatar_url: Option<String>,
     /// Role.
     role: String,
+    /// Account type (`user` or `relay`).
+    account_type: String,
     /// Panel status.
     panel_status: String,
     /// Proxy enabled.
@@ -1362,7 +1366,7 @@ pub async fn get_user_detail(
 ) -> AppResult<Json<UserDetailDto>> {
     let u = sqlx::query_as::<_, UserRecordRow>(
         r"
-        SELECT id, display_name, email, avatar_url, role, panel_status, proxy_enabled,
+        SELECT id, display_name, email, avatar_url, role, account_type, panel_status, proxy_enabled,
                proxy_username, proxy_uuid, sub_token
         FROM users WHERE id = $1
         ",
@@ -1389,6 +1393,7 @@ pub async fn get_user_detail(
         email: u.email,
         avatar_url: u.avatar_url,
         role: u.role,
+        account_type: u.account_type,
         panel_status: u.panel_status,
         proxy_enabled: u.proxy_enabled,
         proxy_username: u.proxy_username,
@@ -1406,6 +1411,8 @@ pub struct UpdateUserRequest {
     pub display_name: Option<String>,
     /// Updated role (`admin` or `user`).
     pub role: Option<String>,
+    /// Updated account type (`user` or `relay`).
+    pub account_type: Option<String>,
     /// Updated panel status (`active` or `disabled`).
     pub panel_status: Option<String>,
     /// Updated proxy access flag.
@@ -1419,31 +1426,71 @@ pub async fn update_user(
     Path(user_id): Path<Uuid>,
     Json(req): Json<UpdateUserRequest>,
 ) -> AppResult<StatusCode> {
-    let row = sqlx::query_as::<_, (String, bool, String)>(
+    let account_type = match req.account_type.as_deref() {
+        None => None,
+        Some("user") => Some("user".to_owned()),
+        Some("relay") => Some("relay".to_owned()),
+        Some(_) => {
+            return Err(AppError::BadRequest(
+                "account_type must be 'user' or 'relay'".to_owned(),
+            ));
+        }
+    };
+    let role = match req.role.as_deref() {
+        None => None,
+        Some("admin") => Some("admin".to_owned()),
+        Some("user") => Some("user".to_owned()),
+        Some(_) => {
+            return Err(AppError::BadRequest(
+                "role must be 'admin' or 'user'".to_owned(),
+            ));
+        }
+    };
+    let panel_status = match req.panel_status.as_deref() {
+        None => None,
+        Some("active") => Some("active".to_owned()),
+        Some("disabled") => Some("disabled".to_owned()),
+        Some(_) => {
+            return Err(AppError::BadRequest(
+                "panel_status must be 'active' or 'disabled'".to_owned(),
+            ));
+        }
+    };
+
+    let access_changed = role.is_some()
+        || panel_status.is_some()
+        || req.proxy_enabled.is_some()
+        || req.display_name.is_some();
+
+    let row = sqlx::query_as::<_, (String, bool, String, String)>(
         r"
         UPDATE users
         SET display_name = COALESCE($2, display_name),
             role = COALESCE($3, role),
             panel_status = COALESCE($4, panel_status),
             proxy_enabled = COALESCE($5, proxy_enabled),
+            account_type = COALESCE($6, account_type),
             updated_at = NOW()
         WHERE id = $1
-        RETURNING proxy_username, (proxy_enabled AND panel_status = 'active'), panel_status
+        RETURNING proxy_username, (proxy_enabled AND panel_status = 'active'), panel_status, account_type
         ",
     )
     .bind(user_id)
     .bind(req.display_name)
-    .bind(req.role)
-    .bind(req.panel_status)
+    .bind(role)
+    .bind(panel_status)
     .bind(req.proxy_enabled)
+    .bind(account_type)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
 
-    let (proxy_username, is_active_proxy, _) = row;
-    let granted_nodes = list_user_granted_node_ids(&state, user_id).await?;
+    let (proxy_username, is_active_proxy, _, updated_account_type) = row;
     let op = if is_active_proxy { "upsert" } else { "revoke" };
-    emit_user_deltas(&state, &granted_nodes, op, user_id, &proxy_username).await?;
+    if access_changed {
+        let granted_nodes = list_user_granted_node_ids(&state, user_id).await?;
+        emit_user_deltas(&state, &granted_nodes, op, user_id, &proxy_username).await?;
+    }
 
     record_audit_log(
         &state,
@@ -1451,7 +1498,7 @@ pub async fn update_user(
         "user.update",
         "user",
         Some(&user_id.to_string()),
-        json!({ "op": op }),
+        json!({ "op": op, "account_type": updated_account_type }),
     )
     .await?;
 
@@ -1935,6 +1982,7 @@ pub async fn get_analytics_matrix(
         JOIN users u ON u.id = m.user_id
         JOIN nodes n ON n.id = m.node_id
         WHERE m.stat_month = $1
+          AND u.account_type = 'user'
         ORDER BY (m.uplink_bytes + m.downlink_bytes) DESC
         ",
     )
@@ -2014,11 +2062,13 @@ pub async fn get_analytics_timeseries(
     let rows = sqlx::query_as::<_, TimeSeriesBucketDto>(
         r"
         SELECT
-            date_trunc('hour', time) AS bucket,
-            COALESCE(SUM(uplink_bytes), 0)::bigint AS uplink_bytes,
-            COALESCE(SUM(downlink_bytes), 0)::bigint AS downlink_bytes
-        FROM traffic_samples_raw
-        WHERE time >= NOW() - ($1 * INTERVAL '1 hour')
+            date_trunc('hour', r.time) AS bucket,
+            COALESCE(SUM(r.uplink_bytes), 0)::bigint AS uplink_bytes,
+            COALESCE(SUM(r.downlink_bytes), 0)::bigint AS downlink_bytes
+        FROM traffic_samples_raw r
+        JOIN users u ON u.id = r.user_id
+        WHERE r.time >= NOW() - ($1 * INTERVAL '1 hour')
+          AND u.account_type = 'user'
         GROUP BY bucket
         ORDER BY bucket ASC
         ",

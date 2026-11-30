@@ -329,6 +329,8 @@ export const zhCN: TranslationSchema = {
       revokeProxy: '暂停代理权限',
       enableProxy: '启用代理权限',
       kickConnections: '踢出活跃连接',
+      switchToRelay: '点击切换为中转服务账号',
+      switchToUser: '点击切换为普通用户账号',
     },
     grantsDialog: {
       editTitle: '编辑节点授权',
@@ -368,6 +370,7 @@ export const zhCN: TranslationSchema = {
       approved: '用户已批准通过，节点权限已同步',
       grantsUpdated: '节点授权配置已更新',
       statusUpdated: '用户代理启用状态已更新',
+      accountTypeUpdated: '账号类型已切换为「{{type}}」',
       kickDispatched: '已向相关授权节点下发踢人断开指令',
       accountCreated: '已创建 {{type}} 账号（{{username}}）',
     },

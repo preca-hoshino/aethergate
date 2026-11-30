@@ -41,6 +41,12 @@ pub enum CompileError {
         /// Inbound tag.
         tag: String,
     },
+    /// Two enabled inbounds on the same physical host share the same tag.
+    #[error("duplicate inbound tag '{tag}' on the same host")]
+    DuplicateTag {
+        /// Conflicting inbound tag.
+        tag: String,
+    },
     /// JSON serialization error.
     #[error("serialization failure: {0}")]
     Serialization(#[from] serde_json::Error),
@@ -113,12 +119,18 @@ fn parse_port_range(tag: &str, range: &str) -> Result<(u16, u16), CompileError> 
 /// # Errors
 /// Returns [`CompileError::PortConflict`] or [`CompileError::InvalidPortRange`].
 pub fn validate_inbound_ports(inbounds: &[NodeInboundSpec]) -> Result<(), CompileError> {
+    let mut seen_tags = std::collections::HashSet::new();
     let mut tcp_ports: BTreeMap<u16, String> = BTreeMap::new();
     let mut udp_ranges: Vec<(u16, u16, String)> = Vec::new();
 
     for inbound in inbounds {
         if !inbound.enabled {
             continue;
+        }
+        if !seen_tags.insert(inbound.tag.as_str()) {
+            return Err(CompileError::DuplicateTag {
+                tag: inbound.tag.clone(),
+            });
         }
         if inbound.protocol != inbound.protocol_config.protocol_type() {
             return Err(CompileError::ProtocolMismatch {
@@ -908,6 +920,18 @@ mod tests {
         inbounds[2].listen_port = 25000;
         let res = validate_inbound_ports(&inbounds);
         assert!(matches!(res, Err(CompileError::PortConflict { .. })));
+    }
+
+    #[test]
+    fn rejects_duplicate_enabled_inbound_tags() {
+        let mut inbounds = sample_inbounds();
+        inbounds[2].tag = inbounds[0].tag.clone();
+        let res = validate_inbound_ports(&inbounds);
+        assert!(matches!(res, Err(CompileError::DuplicateTag { .. })));
+
+        // Disabled duplicate tags are ignored.
+        inbounds[2].enabled = false;
+        assert!(validate_inbound_ports(&inbounds).is_ok());
     }
 
     #[test]

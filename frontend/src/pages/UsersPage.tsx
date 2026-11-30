@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { Ban, CheckCircle2, Copy, KeyRound, Plus, ShieldCheck, UserX } from 'lucide-react'
+import { ArrowLeftRight, Ban, CheckCircle2, Copy, KeyRound, Plus, ShieldCheck, User, UserX } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
@@ -120,6 +120,28 @@ export function UsersPage() {
     },
   })
 
+  const toggleAccountTypeMutation = useMutation({
+    mutationFn: ({ id, account_type }: { id: string; account_type: 'user' | 'relay' }) =>
+      api.patch(`/api/v1/users/${id}`, { account_type }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      toast.success(
+        t('users.toasts.accountTypeUpdated', {
+          type:
+            variables.account_type === 'relay'
+              ? t('users.accountTypes.relay')
+              : t('users.accountTypes.user'),
+        }),
+      )
+    },
+    onError: (err: Error) => {
+      toast.error(err.message)
+    },
+  })
+
   const kickMutation = useMutation({
     mutationFn: (id: string) => api.post(`/api/v1/users/${id}/kick`),
     onSuccess: () => {
@@ -197,14 +219,9 @@ export function UsersPage() {
         cell: ({ row }) => {
           const u = row.original
           return (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant={u.role === 'admin' ? 'default' : 'secondary'}>
-                {u.role === 'admin' ? t('users.roles.admin') : t('users.roles.user')}
-              </Badge>
-              {u.account_type === 'relay' && (
-                <Badge variant="outline">{t('users.accountTypes.relay')}</Badge>
-              )}
-            </div>
+            <Badge variant={u.role === 'admin' ? 'default' : 'secondary'}>
+              {u.role === 'admin' ? t('users.roles.admin') : t('users.roles.user')}
+            </Badge>
           )
         },
       },
@@ -215,11 +232,35 @@ export function UsersPage() {
         header: ({ column }) => (
           <DataTableColumnHeader column={column} title={t('users.columns.accountType')} />
         ),
-        cell: ({ row }) => (
-          <Badge variant="outline">
-            {row.original.account_type === 'relay' ? t('users.accountTypes.relay') : t('users.accountTypes.user')}
-          </Badge>
-        ),
+        cell: ({ row }) => {
+          const u = row.original
+          const isRelay = u.account_type === 'relay'
+          const nextType: 'user' | 'relay' = isRelay ? 'user' : 'relay'
+          const tooltip = isRelay ? t('users.actions.switchToUser') : t('users.actions.switchToRelay')
+          const isUpdating =
+            toggleAccountTypeMutation.isPending && toggleAccountTypeMutation.variables.id === u.id
+          return (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="-ms-2 h-8 gap-2 px-2 font-normal"
+              disabled={isUpdating}
+              title={tooltip}
+              aria-label={tooltip}
+              onClick={() => {
+                toggleAccountTypeMutation.mutate({ id: u.id, account_type: nextType })
+              }}
+            >
+              {isRelay ? (
+                <ArrowLeftRight className="text-muted-foreground size-4" />
+              ) : (
+                <User className="text-muted-foreground size-4" />
+              )}
+              <span>{isRelay ? t('users.accountTypes.relay') : t('users.accountTypes.user')}</span>
+            </Button>
+          )
+        },
       },
       {
         id: 'proxy_access',
@@ -308,7 +349,7 @@ export function UsersPage() {
         },
       },
     ],
-    [t, toggleProxyMutation],
+    [t, toggleAccountTypeMutation, toggleProxyMutation],
   )
 
   const filters = useMemo<ReadonlyArray<DataTableFilterConfig>>(

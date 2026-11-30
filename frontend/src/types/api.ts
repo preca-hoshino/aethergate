@@ -114,6 +114,7 @@ export interface UserDetail {
   email: string | null
   avatar_url: string | null
   role: 'admin' | 'user'
+  account_type: 'user' | 'relay'
   panel_status: 'active' | 'disabled'
   proxy_enabled: boolean
   proxy_username: string

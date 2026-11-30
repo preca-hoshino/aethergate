@@ -327,6 +327,8 @@ export const en = {
       revokeProxy: 'Revoke proxy access',
       enableProxy: 'Enable proxy access',
       kickConnections: 'Kick active connections',
+      switchToRelay: 'Click to switch to relay account',
+      switchToUser: 'Click to switch to normal user account',
     },
     grantsDialog: {
       editTitle: 'Edit Node Grants',
@@ -366,6 +368,7 @@ export const en = {
       approved: 'User approved & node grants synced',
       grantsUpdated: 'Node grants updated',
       statusUpdated: 'User proxy status updated',
+      accountTypeUpdated: 'Account type switched to {{type}}',
       kickDispatched: 'Kick command dispatched to authorized nodes',
       accountCreated: 'Created {{type}} account ({{username}})',
     },
