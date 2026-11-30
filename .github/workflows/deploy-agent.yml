@@ -116,6 +116,7 @@ jobs:
     needs: prepare
     if: ${{ needs.prepare.outputs.should_deploy == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: true
       max-parallel: 1
@@ -163,7 +164,8 @@ jobs:
             echo "  UserKnownHostsFile /dev/null"
             echo "  ServerAliveInterval 15"
             echo "  ServerAliveCountMax 6"
-            echo "  ConnectTimeout 15"
+            echo "  ConnectTimeout 30"
+            echo "  ConnectionAttempts 5"
           } > ~/.ssh/config
 
           if [ "${NODE_SSH_RSA}" = "true" ]; then
@@ -189,14 +191,20 @@ jobs:
               echo "  UserKnownHostsFile /dev/null"
               echo "  ServerAliveInterval 15"
               echo "  ServerAliveCountMax 6"
-              echo "  ConnectTimeout 15"
+              echo "  ConnectTimeout 30"
+              echo "  ConnectionAttempts 5"
             } >> ~/.ssh/config
           fi
           chmod 600 ~/.ssh/config
 
           if [ -n "${CR_PAT}" ]; then
-            printf '%s\n' "${CR_PAT}" | ssh target \
-              "docker login ghcr.io -u '${CR_USER}' --password-stdin >/dev/null 2>&1 || true"
+            for login_attempt in 1 2 3; do
+              if printf '%s\n' "${CR_PAT}" | ssh target \
+                "docker login ghcr.io -u '${CR_USER}' --password-stdin >/dev/null 2>&1"; then
+                break
+              fi
+              sleep 5
+            done
           fi
 
           echo "Deploying ${TARGET_TAG} to ${NODE_NAME} (${NODE_HOST})..."
@@ -240,39 +248,61 @@ jobs:
             fi
             echo "Current active tag: ${PREV_TAG}, Target deploy tag: ${TARGET_TAG}"
 
-            # 1. Pre-pull image with retry before touching the running container
+            # 1. Pre-pull image with progressive retries before touching the running container
             PULL_OK=0
-            for attempt in 1 2 3; do
+            MAX_PULL_ATTEMPTS=6
+            for attempt in $(seq 1 $MAX_PULL_ATTEMPTS); do
+              echo "Pulling agent image for tag ${TARGET_TAG} (attempt ${attempt}/${MAX_PULL_ATTEMPTS})..."
               if AETHERGATE_TAG="${TARGET_TAG}" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
                 PULL_OK=1
+                echo "Agent image pull succeeded on attempt ${attempt}."
                 break
               fi
-              echo "Image pull attempt ${attempt} failed; retrying in 15s..." >&2
-              sleep 15
+              BACKOFF=$((attempt * 10))
+              echo "Image pull attempt ${attempt} failed; retrying in ${BACKOFF}s..." >&2
+              sleep ${BACKOFF}
             done
             if [ "${PULL_OK}" -ne 1 ]; then
-              echo "Failed to pull image ${TARGET_TAG}; keeping existing container untouched." >&2
+              echo "Failed to pull image ${TARGET_TAG} after ${MAX_PULL_ATTEMPTS} attempts; keeping existing container untouched." >&2
               exit 1
             fi
 
-            # 2. Switch tag and recreate container
+            # 2. Switch tag and recreate container with retry
             set_tag "${TARGET_TAG}"
             echo "Recreating aethergate-agent container..."
-            docker compose -f "${COMPOSE_FILE}" up -d --remove-orphans aethergate-agent
+            UP_OK=0
+            for up_attempt in 1 2 3; do
+              if docker compose -f "${COMPOSE_FILE}" up -d --remove-orphans aethergate-agent; then
+                UP_OK=1
+                break
+              fi
+              echo "docker compose up -d failed (attempt ${up_attempt}/3); retrying in 5s..." >&2
+              sleep 5
+            done
+            if [ "${UP_OK}" -ne 1 ]; then
+              echo "Failed to recreate container! Rolling back to ${PREV_TAG}..." >&2
+              set_tag "${PREV_TAG}"
+              docker compose -f "${COMPOSE_FILE}" up -d aethergate-agent || true
+              docker compose -f "${COMPOSE_FILE}" logs --tail=100 aethergate-agent || true
+              exit 1
+            fi
 
             # 3. Health verification: container must stay running with RestartCount == 0 and Clash API listening
             echo "Verifying container stability and sing-box Clash API on 127.0.0.1:${CLASH_PORT}..."
             PROBE_OK=1
             CLASH_READY=0
-            for i in 1 2 3 4 5; do
-              sleep 4
+            MAX_TICKS=10
+            for i in $(seq 1 $MAX_TICKS); do
+              sleep 3
               STATE=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' aethergate-agent 2>/dev/null || echo "false 999")
               RUNNING=${STATE%% *}
               RESTARTS=${STATE#* }
               if [ "${RUNNING}" != "true" ] || [ "${RESTARTS}" != "0" ]; then
-                echo "Container stability check failed at tick ${i}: ${STATE}" >&2
-                PROBE_OK=0
-                break
+                if [ "$i" -gt 2 ] || [ "${RESTARTS}" != "0" ]; then
+                  echo "Container stability check failed at tick ${i}/${MAX_TICKS}: ${STATE}" >&2
+                  PROBE_OK=0
+                  break
+                fi
               fi
               if [ "${CLASH_PORT}" != "0" ]; then
                 if curl -s -o /dev/null --connect-timeout 2 "http://127.0.0.1:${CLASH_PORT}/version"; then
@@ -280,6 +310,10 @@ jobs:
                 fi
               else
                 CLASH_READY=1
+              fi
+              if [ "${RUNNING}" = "true" ] && [ "${RESTARTS}" = "0" ] && [ "${CLASH_READY}" = "1" ]; then
+                echo "Health verification passed at tick ${i}/${MAX_TICKS}"
+                break
               fi
             done
 
@@ -289,12 +323,22 @@ jobs:
               exit 0
             fi
 
-            # 4. Rollback on failure
+            # 4. Rollback on failure with retries
             echo "Verification failed (PROBE_OK=${PROBE_OK}, CLASH_READY=${CLASH_READY})! Rolling back to ${PREV_TAG}..." >&2
             set_tag "${PREV_TAG}"
-            docker compose -f "${COMPOSE_FILE}" pull aethergate-agent >/dev/null 2>&1 || true
-            docker compose -f "${COMPOSE_FILE}" up -d aethergate-agent || true
-            echo "=== Container logs (last 60 lines) ===" >&2
-            docker compose -f "${COMPOSE_FILE}" logs --tail=60 aethergate-agent || true
+            for rb_attempt in 1 2 3; do
+              if docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
+                break
+              fi
+              sleep 5
+            done
+            for rb_up in 1 2 3; do
+              if docker compose -f "${COMPOSE_FILE}" up -d aethergate-agent; then
+                break
+              fi
+              sleep 5
+            done
+            echo "=== Container logs (last 100 lines) ===" >&2
+            docker compose -f "${COMPOSE_FILE}" logs --tail=100 aethergate-agent || true
             exit 1
           EOS

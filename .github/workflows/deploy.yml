@@ -16,6 +16,7 @@ jobs:
     name: Deploy Server Release to ARTS-CN-PKX-01
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_branch == 'main' && vars.ENABLE_AUTO_DEPLOY == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -61,19 +62,39 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
-          SSH_OPTS="-i ~/.ssh/deploy_key -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o StrictHostKeyChecking=accept-new"
+          SSH_OPTS="-i ~/.ssh/deploy_key -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ConnectionAttempts=5"
 
-          # Ensure deployment directory exists and copy reference examples
-          ssh ${SSH_OPTS} -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${DEPLOY_DIR}/examples'"
-          scp -r -C ${SSH_OPTS} -P "$DEPLOY_PORT" deploy_pkg/examples/* "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/examples/"
+          # Helper function for executing SSH/SCP commands with retries on transient network glitches
+          retry_cmd() {
+            local max_attempts=5
+            local delay=5
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "Command failed after ${max_attempts} attempts: $*" >&2
+                return 1
+              fi
+              echo "Command failed (attempt ${attempt}/${max_attempts}); retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
 
-          # Optional GHCR authentication (for private registry mirrors)
+          # Ensure deployment directory exists and copy reference examples with retries
+          retry_cmd ssh ${SSH_OPTS} -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${DEPLOY_DIR}/examples'"
+          retry_cmd scp -r -C ${SSH_OPTS} -P "$DEPLOY_PORT" deploy_pkg/examples/* "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/examples/"
+
+          # Optional GHCR authentication (for private registry mirrors) with retries
           if [ -n "${CR_PAT}" ]; then
-            printf '%s\n' "${CR_PAT}" | ssh ${SSH_OPTS} -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
-              "docker login ghcr.io -u '${CR_USER}' --password-stdin >/dev/null 2>&1"
+            printf '%s\n' "${CR_PAT}" | retry_cmd ssh ${SSH_OPTS} -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+              "docker login ghcr.io -u '${CR_USER}' --password-stdin >/dev/null 2>&1" || true
           fi
 
-          # Execute atomic compose pull, recreate container, health check and automatic rollback
+          # Execute atomic compose pull with retry, recreate container, health check and automatic rollback
           ssh ${SSH_OPTS} -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
             bash -s -- "${DEPLOY_DIR}" "${DEPLOY_TAG}" "${DEPLOY_HEALTH_URL}" << 'EOS'
             set -euo pipefail
@@ -95,7 +116,7 @@ jobs:
               fi
             fi
 
-            # 1. Capture previous tag from .env for safe rollback
+            # 1. Capture current active tag from .env for rollback reference
             PREV_TAG="latest"
             if [ -f .env ]; then
               PREV_TAG=$(grep -E '^AETHERGATE_TAG=' .env | tail -n 1 | cut -d= -f2- || echo "latest")
@@ -113,22 +134,65 @@ jobs:
               fi
             }
 
+            # 2. Pre-pull image with progressive retries BEFORE updating .env or touching running containers.
+            # Docker resumes layer downloads across retries; if all attempts fail, existing container stays untouched.
+            PULL_SUCCESS=false
+            MAX_PULL_ATTEMPTS=6
+            for attempt in $(seq 1 $MAX_PULL_ATTEMPTS); do
+              echo "Pulling server image for tag ${TARGET_TAG} (attempt ${attempt}/${MAX_PULL_ATTEMPTS})..."
+              if AETHERGATE_TAG="${TARGET_TAG}" docker compose -f "${COMPOSE_FILE}" pull aethergate-server; then
+                PULL_SUCCESS=true
+                echo "Image pull succeeded on attempt ${attempt}."
+                break
+              fi
+              BACKOFF=$((attempt * 10))
+              echo "Image pull failed on attempt ${attempt}; retrying in ${BACKOFF}s..." >&2
+              sleep ${BACKOFF}
+            done
+
+            if [ "$PULL_SUCCESS" != "true" ]; then
+              echo "Failed to pull image tag ${TARGET_TAG} after ${MAX_PULL_ATTEMPTS} attempts!" >&2
+              echo "Aborting deployment without modifying .env or interrupting running server (${PREV_TAG})." >&2
+              exit 1
+            fi
+
+            # 3. Switch tag and recreate container with retry
+            echo "Switching .env tag to ${TARGET_TAG}..."
             set_tag "${TARGET_TAG}"
 
-            # 2. Pull server image and restart service container
-            echo "Pulling image for tag ${TARGET_TAG}..."
-            docker compose -f "${COMPOSE_FILE}" pull aethergate-server
-            echo "Recreating container..."
-            docker compose -f "${COMPOSE_FILE}" up -d --remove-orphans aethergate-server
+            echo "Recreating aethergate-server container..."
+            UP_SUCCESS=false
+            for up_attempt in 1 2 3; do
+              if docker compose -f "${COMPOSE_FILE}" up -d --remove-orphans aethergate-server; then
+                UP_SUCCESS=true
+                break
+              fi
+              echo "docker compose up -d failed (attempt ${up_attempt}/3); retrying in 5s..." >&2
+              sleep 5
+            done
 
-            # 3. Probe HTTP health check endpoint
+            if [ "$UP_SUCCESS" != "true" ]; then
+              echo "Failed to start container with tag ${TARGET_TAG}!" >&2
+              echo "Rolling back to ${PREV_TAG}..." >&2
+              set_tag "${PREV_TAG}"
+              docker compose -f "${COMPOSE_FILE}" up -d aethergate-server || true
+              docker compose -f "${COMPOSE_FILE}" logs --tail=100 aethergate-server || true
+              exit 1
+            fi
+
+            # 4. Probe HTTP health check endpoint with extended retries (up to 35 attempts, 2s interval = ~70s)
             echo "Probing health check endpoint: ${DEPLOY_HEALTH_URL}..."
             PROBE_SUCCESS=false
-            for i in $(seq 1 15); do
-              if curl -fsS "${DEPLOY_HEALTH_URL}" >/dev/null 2>&1; then
-                echo "Health probe succeeded on attempt ${i}"
+            MAX_PROBES=35
+            for i in $(seq 1 $MAX_PROBES); do
+              HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 --max-time 5 "${DEPLOY_HEALTH_URL}" 2>/dev/null || echo "000")
+              if [ "${HTTP_CODE}" = "200" ] || [ "${HTTP_CODE}" = "204" ]; then
+                echo "Health probe succeeded on attempt ${i}/${MAX_PROBES} (HTTP ${HTTP_CODE})"
                 PROBE_SUCCESS=true
                 break
+              fi
+              if [ $((i % 5)) -eq 0 ] || [ "$i" -eq "$MAX_PROBES" ]; then
+                echo "Health probe attempt ${i}/${MAX_PROBES}: HTTP ${HTTP_CODE} (waiting for service to become healthy)..."
               fi
               sleep 2
             done
@@ -139,12 +203,22 @@ jobs:
               exit 0
             fi
 
-            # 4. Probe failed -> rollback to previous tag
-            echo "Health probe failed! Rolling back to ${PREV_TAG}..." >&2
+            # 5. Probe failed -> automated rollback to previous tag with retries
+            echo "Health probe failed after ${MAX_PROBES} attempts! Rolling back to ${PREV_TAG}..." >&2
             set_tag "${PREV_TAG}"
-            docker compose -f "${COMPOSE_FILE}" pull aethergate-server || true
-            docker compose -f "${COMPOSE_FILE}" up -d aethergate-server || true
-            echo "=== Container logs (last 60 lines) ===" >&2
-            docker compose -f "${COMPOSE_FILE}" logs --tail=60 aethergate-server || true
+            for rb_attempt in 1 2 3; do
+              if docker compose -f "${COMPOSE_FILE}" pull aethergate-server; then
+                break
+              fi
+              sleep 5
+            done
+            for rb_up in 1 2 3; do
+              if docker compose -f "${COMPOSE_FILE}" up -d aethergate-server; then
+                break
+              fi
+              sleep 5
+            done
+            echo "=== Container logs (last 100 lines) ===" >&2
+            docker compose -f "${COMPOSE_FILE}" logs --tail=100 aethergate-server || true
             exit 1
           EOS
