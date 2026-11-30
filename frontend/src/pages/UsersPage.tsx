@@ -212,20 +212,6 @@ export function UsersPage() {
         cell: ({ row }) => <span className="font-mono text-xs">{row.original.proxy_username}</span>,
       },
       {
-        accessorKey: 'role',
-        meta: { label: t('users.columns.role') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('users.columns.role')} />,
-        filterFn: (row, id, value: string[]) => value.includes(String(row.getValue(id))),
-        cell: ({ row }) => {
-          const u = row.original
-          return (
-            <Badge variant={u.role === 'admin' ? 'default' : 'secondary'}>
-              {u.role === 'admin' ? t('users.roles.admin') : t('users.roles.user')}
-            </Badge>
-          )
-        },
-      },
-      {
         accessorKey: 'account_type',
         meta: { label: t('users.columns.accountType') },
         filterFn: (row, id, value: string[]) => value.includes(String(row.getValue(id))),
@@ -360,14 +346,6 @@ export function UsersPage() {
         options: [
           { label: t('users.accessStates.enabled'), value: 'enabled' },
           { label: t('users.accessStates.pending'), value: 'pending' },
-        ],
-      },
-      {
-        columnId: 'role',
-        title: t('users.columns.role'),
-        options: [
-          { label: t('users.roles.admin'), value: 'admin' },
-          { label: t('users.roles.user'), value: 'user' },
         ],
       },
       {

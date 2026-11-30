@@ -54,6 +54,10 @@ async fn main() -> Result<()> {
         .await
         .context("failed to run database migrations")?;
 
+    telemetry::repair_logical_node_traffic_once(&db, stats_tz)
+        .await
+        .context("failed to run one-time historical logical node traffic repair")?;
+
     let http_client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
