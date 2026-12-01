@@ -87,7 +87,7 @@ export function NavUser({ user }: NavUserProps) {
                     }}
                   >
                     <Activity className="size-4" />
-                    <span>{t('nav.userPortal')}</span>
+                    <span>{t('nav.myPortal')}</span>
                   </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>

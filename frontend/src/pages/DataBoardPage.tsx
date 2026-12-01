@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Calendar, ChevronLeft, ChevronRight, Clock, LineChart as LineChartIcon } from 'lucide-react'
+import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api-client'
 import { currentStatMonth } from '@/lib/formatters'
@@ -94,10 +94,7 @@ export function DataBoardPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">
-            <LineChartIcon className="size-6" />
-            <span>{t('dataBoard.title')}</span>
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight">{t('dataBoard.title')}</h1>
           <p className="text-muted-foreground text-sm">
             {capabilities.scope === 'admin'
               ? t('dataBoard.subtitleAdmin', { month })

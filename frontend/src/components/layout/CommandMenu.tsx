@@ -63,14 +63,14 @@ export function CommandMenu({ role = 'admin' }: CommandMenuProps) {
   const navCommands =
     role === 'admin'
       ? [
+          { label: t('command.items.portal'), to: '/portal', icon: Activity },
+          { label: t('command.items.dataBoard'), to: '/data-board', icon: LineChart },
           { label: t('command.items.overview'), to: '/', icon: LayoutDashboard },
           { label: t('command.items.nodes'), to: '/nodes', icon: Server },
           { label: t('command.items.nodeGroups'), to: '/node-groups', icon: Boxes },
           { label: t('command.items.users'), to: '/users', icon: Users },
-          { label: t('command.items.dataBoard'), to: '/data-board', icon: LineChart },
           { label: t('command.items.auditLogs'), to: '/audit-logs', icon: FileText },
           { label: t('command.items.settings'), to: '/settings', icon: Settings },
-          { label: t('command.items.portal'), to: '/portal', icon: Activity },
         ]
       : [
           { label: t('command.items.portal'), to: '/portal', icon: Activity },

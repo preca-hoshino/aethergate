@@ -45,17 +45,16 @@ export const en = {
     sidebarLabel: 'Navigation Sidebar',
   },
   nav: {
-    generalGroup: 'General',
-    otherGroup: 'Management',
+    generalGroup: 'Console',
+    otherGroup: 'System',
     overview: 'Overview',
     nodes: 'Nodes',
     nodeGroups: 'Node Groups',
     users: 'Users',
     dataBoard: 'Data Board',
-    myPortal: 'My Portal',
+    myPortal: 'Portal',
     auditLogs: 'Audit Logs',
     settings: 'Settings',
-    userPortal: 'User Portal',
     signOut: 'Sign out',
   },
   theme: {
@@ -86,8 +85,8 @@ export const en = {
       users: 'Users',
       dataBoard: 'Data Board',
       auditLogs: 'Audit Logs',
-      settings: 'System Settings',
-      portal: 'User Portal View',
+      settings: 'Settings',
+      portal: 'Portal',
     },
   },
   auth: {
@@ -139,8 +138,8 @@ export const en = {
     lastPage: 'Go to last page',
   },
   dashboard: {
-    title: 'Dashboard',
-    subtitle: 'Natural calendar month summary ({{month}}) · resets on the 1st of each month.',
+    title: 'Overview',
+    subtitle: '{{month}} · Monthly summary (resets on the 1st)',
     kpi: {
       monthlyTraffic: 'Monthly Traffic',
       onlineNodes: 'Online Nodes',
@@ -165,7 +164,7 @@ export const en = {
   },
   nodes: {
     title: 'Nodes',
-    subtitle: 'Manage edge servers, 4-protocol inbounds (VLESS Reality, Hysteria 2, TUIC, AnyTLS), and HMAC secrets.',
+    subtitle: 'Edge nodes, inbounds, and agent secrets',
     addNode: 'Add Node',
     dialogTitle: 'Register Edge Node',
     dialogDesc: 'Creates a node record and generates an HMAC-SHA256 secret for aethergate-agent.',
@@ -283,7 +282,7 @@ export const en = {
   },
   nodeGroups: {
     title: 'Node Groups',
-    subtitle: 'Bundle edge nodes into logical groups for batch user authorization.',
+    subtitle: 'Group nodes for batch user access',
     newGroup: 'New Group',
     dialogTitle: 'Create Node Group',
     form: {
@@ -303,8 +302,8 @@ export const en = {
     empty: 'No node groups created yet. Click "New Group" to organize your edge nodes.',
   },
   users: {
-    title: 'Users & Approvals',
-    subtitle: 'Approve OIDC self-registered accounts, manage relay service accounts, and monitor monthly traffic.',
+    title: 'Users',
+    subtitle: 'Approvals, relay accounts, and node grants',
     createRelayBtn: 'Create Relay / Bridge User',
     searchPlaceholder: 'Search by ID, name, or email...',
     entityName: 'users',
@@ -478,7 +477,7 @@ export const en = {
   },
   auditLogs: {
     title: 'Audit Logs',
-    subtitle: 'Recent administrative actions across nodes, users, and grants.',
+    subtitle: 'Recent actions on nodes, users, and grants',
     searchPlaceholder: 'Search by actor, action, or target...',
     targetTypeFilter: 'Target Type',
     columns: {
@@ -491,7 +490,7 @@ export const en = {
   },
   settings: {
     title: 'Settings',
-    subtitle: 'Control plane configuration, Mihomo subscription templates, and interface preferences.',
+    subtitle: 'Runtime config, subscription templates, and appearance',
     sections: {
       general: 'General & Telemetry',
       mihomo: 'Subscription Template',
@@ -557,7 +556,7 @@ export const en = {
     loading: 'Loading...',
     pendingTitle: 'Pending Approval',
     pendingDesc: 'Account {{username}} is pending admin approval.',
-    title: 'My Portal',
+    title: 'Portal',
     subtitle: '{{month}} · {{username}}',
     kpi: {
       monthlyTotal: 'Monthly Total',

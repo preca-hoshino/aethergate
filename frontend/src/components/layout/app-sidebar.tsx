@@ -37,23 +37,21 @@ export function AppSidebar({ user }: AppSidebarProps) {
 
   const isAdmin = user.role === 'admin'
 
-  const generalItems: ReadonlyArray<NavItemConfig> = [
+  const portalItems: ReadonlyArray<NavItemConfig> = [
+    { title: t('nav.myPortal'), to: '/portal', icon: Activity },
+    { title: t('nav.dataBoard'), to: '/data-board', icon: LineChart },
+  ]
+
+  const consoleItems: ReadonlyArray<NavItemConfig> = [
     { title: t('nav.overview'), to: '/', icon: LayoutDashboard },
     { title: t('nav.nodes'), to: '/nodes', icon: Server },
     { title: t('nav.nodeGroups'), to: '/node-groups', icon: Boxes },
     { title: t('nav.users'), to: '/users', icon: Users },
-    { title: t('nav.dataBoard'), to: '/data-board', icon: LineChart },
   ]
 
-  const managementItems: ReadonlyArray<NavItemConfig> = [
-    { title: t('nav.myPortal'), to: '/portal', icon: Activity },
+  const systemItems: ReadonlyArray<NavItemConfig> = [
     { title: t('nav.auditLogs'), to: '/audit-logs', icon: FileText },
     { title: t('nav.settings'), to: '/settings', icon: Settings },
-  ]
-
-  const userPortalItems: ReadonlyArray<NavItemConfig> = [
-    { title: t('nav.myPortal'), to: '/portal', icon: Activity },
-    { title: t('nav.dataBoard'), to: '/data-board', icon: LineChart },
   ]
 
   return (
@@ -77,13 +75,12 @@ export function AppSidebar({ user }: AppSidebarProps) {
       </SidebarHeader>
 
       <SidebarContent>
-        {isAdmin ? (
+        <NavGroup items={portalItems} />
+        {isAdmin && (
           <>
-            <NavGroup title={t('nav.generalGroup')} items={generalItems} />
-            <NavGroup title={t('nav.otherGroup')} items={managementItems} />
+            <NavGroup title={t('nav.generalGroup')} items={consoleItems} />
+            <NavGroup title={t('nav.otherGroup')} items={systemItems} />
           </>
-        ) : (
-          <NavGroup title={t('nav.generalGroup')} items={userPortalItems} />
         )}
       </SidebarContent>
 

@@ -50,7 +50,7 @@ export function ProfileDropdown({ user }: ProfileDropdownProps) {
             <DropdownMenuItem asChild>
               <Link to="/portal">
                 <Activity className="size-4" />
-                <span>{t('nav.userPortal')}</span>
+                <span>{t('nav.myPortal')}</span>
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>

@@ -48,16 +48,15 @@ export const zhCN: TranslationSchema = {
   },
   nav: {
     generalGroup: '控制台',
-    otherGroup: '管理与设置',
+    otherGroup: '系统',
     overview: '总览',
     nodes: '节点',
     nodeGroups: '节点组',
     users: '用户',
     dataBoard: '数据看板',
-    myPortal: '我的订阅',
+    myPortal: '订阅门户',
     auditLogs: '审计日志',
-    settings: '系统设置',
-    userPortal: '个人门户',
+    settings: '设置',
     signOut: '退出登录',
   },
   theme: {
@@ -87,9 +86,9 @@ export const zhCN: TranslationSchema = {
       nodeGroups: '节点组',
       users: '用户',
       dataBoard: '数据看板',
-      auditLogs: '操作审计日志',
-      settings: '系统与订阅模板设置',
-      portal: '个人代理订阅门户',
+      auditLogs: '审计日志',
+      settings: '设置',
+      portal: '订阅门户',
     },
   },
   auth: {
@@ -141,8 +140,8 @@ export const zhCN: TranslationSchema = {
     lastPage: '末页',
   },
   dashboard: {
-    title: '总览仪表盘',
-    subtitle: '自然月度流量汇总（{{month}}）· 每月 1 日零点自动重置周期。',
+    title: '总览',
+    subtitle: '{{month}} · 月度流量汇总（每月 1 日重置）',
     kpi: {
       monthlyTraffic: '本月总流量',
       onlineNodes: '在线节点数',
@@ -166,8 +165,8 @@ export const zhCN: TranslationSchema = {
     },
   },
   nodes: {
-    title: '节点管理',
-    subtitle: '管理边缘服务器、四协议入站配置（VLESS Reality / Hysteria 2 / TUIC / AnyTLS）与节点通信密钥。',
+    title: '节点',
+    subtitle: '边缘节点、入站协议与通信密钥',
     addNode: '添加节点',
     dialogTitle: '注册边缘节点',
     dialogDesc: '创建节点记录并为 aethergate-agent 生成 HMAC-SHA256 通信密钥。',
@@ -284,8 +283,8 @@ export const zhCN: TranslationSchema = {
     },
   },
   nodeGroups: {
-    title: '节点分组',
-    subtitle: '将边缘节点组合为逻辑分组，便于批量为用户分配与回收代理节点权限。',
+    title: '节点组',
+    subtitle: '按组批量分配节点权限',
     newGroup: '新建分组',
     dialogTitle: '创建节点分组',
     form: {
@@ -305,8 +304,8 @@ export const zhCN: TranslationSchema = {
     empty: '暂无节点分组，点击右上角「新建分组」创建。',
   },
   users: {
-    title: '用户与审批',
-    subtitle: '审批 OIDC 自助注册账号、创建中继/桥接服务账号，并监控各用户月度代理流量。',
+    title: '用户',
+    subtitle: '账号审批、中继账号与节点授权',
     createRelayBtn: '创建中继 / 桥接账号',
     searchPlaceholder: '按 ID、显示名称或邮箱筛选...',
     entityName: '个用户',
@@ -480,7 +479,7 @@ export const zhCN: TranslationSchema = {
   },
   auditLogs: {
     title: '审计日志',
-    subtitle: '记录控制平面针对节点、用户与权限授权的近期管理操作。',
+    subtitle: '节点、用户与权限变更记录',
     searchPlaceholder: '按操作人、动作或目标搜索...',
     targetTypeFilter: '目标类型',
     columns: {
@@ -492,8 +491,8 @@ export const zhCN: TranslationSchema = {
     },
   },
   settings: {
-    title: '系统设置',
-    subtitle: '管理控制平面运行时配置、Mihomo 订阅模板以及前端界面个性化设置。',
+    title: '设置',
+    subtitle: '运行时配置、订阅模板与界面偏好',
     sections: {
       general: '常规与遥测策略',
       mihomo: 'Mihomo 订阅模板',
@@ -559,7 +558,7 @@ export const zhCN: TranslationSchema = {
     loading: '加载中...',
     pendingTitle: '等待审批',
     pendingDesc: '账号（{{username}}）已注册，等待管理员开通节点权限。',
-    title: '我的订阅',
+    title: '订阅门户',
     subtitle: '{{month}} · {{username}}',
     kpi: {
       monthlyTotal: '本月流量',

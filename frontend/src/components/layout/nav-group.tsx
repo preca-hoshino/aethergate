@@ -18,7 +18,7 @@ export interface NavItemConfig {
 }
 
 interface NavGroupProps {
-  title: string
+  title?: string
   items: ReadonlyArray<NavItemConfig>
 }
 
@@ -28,7 +28,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
 
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>{title}</SidebarGroupLabel>
+      {title && <SidebarGroupLabel>{title}</SidebarGroupLabel>}
       <SidebarMenu>
         {items.map((item) => {
           const Icon = item.icon
