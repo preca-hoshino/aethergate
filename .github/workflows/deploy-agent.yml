@@ -109,7 +109,7 @@ jobs:
 
             if [ -z "${CHANGED}" ]; then
               SHOULD_DEPLOY="true"
-            elif printf '%s\n' "${CHANGED}" | grep -qE '^(crates/aethergate-agent/|crates/aethergate-protocol/|deploy/agent/|\.github/workflows/(ci-release|deploy-agent)\.yml)'; then
+            elif printf '%s\n' "${CHANGED}" | grep -qE '^(crates/aethergate-agent/|crates/aethergate-protocol/|deploy/agent/|\.github/workflows/ci-release\.yml)'; then
               SHOULD_DEPLOY="true"
             fi
           fi
@@ -284,19 +284,29 @@ jobs:
               echo "Could not resolve the agent image for tag ${TARGET_TAG}." >&2
               exit 1
             fi
+            FALLBACK_IMAGE_1=""
+            FALLBACK_IMAGE_2=""
             case "${IMAGE_REF}" in
-              ghcr.nju.edu.cn/*) FALLBACK_IMAGE="ghcr.io/${IMAGE_REF#ghcr.nju.edu.cn/}" ;;
-              ghcr.io/*) FALLBACK_IMAGE="ghcr.nju.edu.cn/${IMAGE_REF#ghcr.io/}" ;;
-              *) FALLBACK_IMAGE="" ;;
+              ghcr.nju.edu.cn/*)
+                FALLBACK_IMAGE_1="ghcr.dockerproxy.net/${IMAGE_REF#ghcr.nju.edu.cn/}"
+                FALLBACK_IMAGE_2="ghcr.io/${IMAGE_REF#ghcr.nju.edu.cn/}"
+                ;;
+              ghcr.dockerproxy.net/*)
+                FALLBACK_IMAGE_1="ghcr.nju.edu.cn/${IMAGE_REF#ghcr.dockerproxy.net/}"
+                FALLBACK_IMAGE_2="ghcr.io/${IMAGE_REF#ghcr.dockerproxy.net/}"
+                ;;
+              ghcr.io/*)
+                FALLBACK_IMAGE_1="ghcr.dockerproxy.net/${IMAGE_REF#ghcr.io/}"
+                FALLBACK_IMAGE_2="ghcr.nju.edu.cn/${IMAGE_REF#ghcr.io/}"
+                ;;
             esac
 
-            # Bound every pull, try the configured mirror first, then the canonical GHCR registry.
+            # Bound each pull; try a second domestic GHCR proxy before the canonical registry.
             # No running container or tag file is changed until the new image is present locally.
             PULL_OK=0
             MAX_PULL_ATTEMPTS=1
-            MAX_FALLBACK_ATTEMPTS=1
             PULL_TIMEOUT_SECONDS=180
-            FALLBACK_PULL_TIMEOUT_SECONDS=900
+            FALLBACK_PULL_TIMEOUT_SECONDS=600
             for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
               echo "Pulling agent image ${IMAGE_REF} (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
               if AETHERGATE_TAG="${TARGET_TAG}" timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
@@ -310,21 +320,16 @@ jobs:
               fi
             done
 
-            if [ "${PULL_OK}" -ne 1 ] && [ -n "${FALLBACK_IMAGE}" ]; then
-              echo "Primary registry unavailable; trying fallback image ${FALLBACK_IMAGE}..." >&2
-              for attempt in $(seq 1 ${MAX_FALLBACK_ATTEMPTS}); do
-                echo "Pulling fallback image (attempt ${attempt}/${MAX_FALLBACK_ATTEMPTS}, timeout ${FALLBACK_PULL_TIMEOUT_SECONDS}s)..."
-                if timeout "${FALLBACK_PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}"; then
-                  if docker tag "${FALLBACK_IMAGE}" "${IMAGE_REF}"; then
-                    PULL_OK=1
-                    break
-                  fi
+            if [ "${PULL_OK}" -ne 1 ]; then
+              for FALLBACK_IMAGE in "${FALLBACK_IMAGE_1}" "${FALLBACK_IMAGE_2}"; do
+                [ -n "${FALLBACK_IMAGE}" ] || continue
+                echo "Primary registry unavailable; trying fallback image ${FALLBACK_IMAGE}..." >&2
+                echo "Pulling fallback image (timeout ${FALLBACK_PULL_TIMEOUT_SECONDS}s)..."
+                if timeout "${FALLBACK_PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}" && docker tag "${FALLBACK_IMAGE}" "${IMAGE_REF}"; then
+                  PULL_OK=1
+                  break
                 fi
-                if [ "${attempt}" -lt "${MAX_FALLBACK_ATTEMPTS}" ]; then
-                  BACKOFF=$((attempt * 15))
-                  echo "Fallback pull failed; retrying in ${BACKOFF}s..." >&2
-                  sleep "${BACKOFF}"
-                fi
+                echo "Fallback pull failed for ${FALLBACK_IMAGE}; trying the next registry if available." >&2
               done
             fi
             if [ "${PULL_OK}" -ne 1 ]; then
