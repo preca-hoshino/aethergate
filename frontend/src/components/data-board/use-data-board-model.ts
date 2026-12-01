@@ -1,10 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { DataBoardPoint, DataBoardTimeSeries } from '@/types/api'
-import {
-  AGGREGATE_SERIES_COLOR,
-  AGGREGATE_SERIES_ID,
-  buildColorMap,
-} from './capabilities'
+import { buildColorMap } from './capabilities'
 import type {
   BucketCellStat,
   ChartRow,
@@ -105,7 +101,6 @@ export interface UseDataBoardModelOptions {
   capabilities: DataBoardCapabilities
   locale: string
   deletedLabel: string
-  aggregateSeriesLabel: string
 }
 
 export function useDataBoardModel({
@@ -113,12 +108,10 @@ export function useDataBoardModel({
   capabilities,
   locale,
   deletedLabel,
-  aggregateSeriesLabel,
 }: UseDataBoardModelOptions) {
   const [measure, setMeasure] = useState<MeasureKind>('traffic')
   const [direction, setDirection] = useState<DirectionKind>('total')
   const [seriesByState, setSeriesByState] = useState<SeriesDimension | null>(null)
-  const [aggregateSelected, setAggregateSelected] = useState(false)
   const [userSelection, setUserSelection] = useState<Set<string> | null>(null)
   const [nodeSelection, setNodeSelection] = useState<Set<string> | null>(null)
 
@@ -204,11 +197,7 @@ export function useDataBoardModel({
         summaryDownlinkBytes += p.downlink_bytes
 
         const ts = Math.floor(Date.parse(p.bucket) / HOUR_MS) * HOUR_MS
-        const seriesKey = aggregateSelected
-          ? AGGREGATE_SERIES_ID
-          : effectiveSeriesBy === 'user'
-            ? p.user_id
-            : p.node_id
+        const seriesKey = effectiveSeriesBy === 'user' ? p.user_id : p.node_id
 
         let perSeries = bucketStatsByTs.get(ts)
         if (!perSeries) {
@@ -244,7 +233,6 @@ export function useDataBoardModel({
     selectedUserIds,
     selectedNodeIds,
     direction,
-    aggregateSelected,
     effectiveSeriesBy,
   ])
 
@@ -326,15 +314,6 @@ export function useDataBoardModel({
     if (selectedUserIds.size === 0 || selectedNodeIds.size === 0) {
       return []
     }
-    if (aggregateSelected) {
-      return [
-        {
-          id: AGGREGATE_SERIES_ID,
-          name: aggregateSeriesLabel,
-          color: AGGREGATE_SERIES_COLOR,
-        },
-      ]
-    }
     if (effectiveSeriesBy === 'user') {
       return userItems
         .filter((item) => item.selected)
@@ -346,8 +325,6 @@ export function useDataBoardModel({
   }, [
     selectedUserIds.size,
     selectedNodeIds.size,
-    aggregateSelected,
-    aggregateSeriesLabel,
     effectiveSeriesBy,
     userItems,
     nodeItems,
@@ -465,8 +442,6 @@ export function useDataBoardModel({
     setDirection,
     seriesBy: effectiveSeriesBy,
     setSeriesBy: setSeriesByState,
-    aggregateSelected,
-    setAggregateSelected,
     userItems,
     nodeItems,
     selectedUserCount: selectedUserIds.size,

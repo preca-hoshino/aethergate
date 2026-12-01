@@ -451,8 +451,6 @@ export const zhCN: TranslationSchema = {
       user: '按用户',
       node: '按节点',
     },
-    aggregate: '合并汇总',
-    aggregateSeriesName: '所选合计',
     summaryTraffic: '合计 {{total}}',
     summaryPeak: '峰值 {{peak}}',
     summaryCountUsers: '{{selected}}/{{total}} 用户',

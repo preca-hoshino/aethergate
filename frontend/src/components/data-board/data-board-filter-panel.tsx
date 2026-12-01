@@ -12,7 +12,6 @@ import type {
 interface DataBoardFilterPanelProps {
   capabilities: DataBoardCapabilities
   seriesBy: SeriesDimension
-  aggregateSelected: boolean
   measure: MeasureKind
   userItems: ReadonlyArray<SelectableEntity>
   nodeItems: ReadonlyArray<SelectableEntity>
@@ -37,7 +36,6 @@ interface DataBoardFilterPanelProps {
 export function DataBoardFilterPanel({
   capabilities,
   seriesBy,
-  aggregateSelected,
   measure,
   userItems,
   nodeItems,
@@ -71,10 +69,8 @@ export function DataBoardFilterPanel({
     setActiveTab(seriesBy === 'user' ? 'users' : 'nodes')
   }, [capabilities.canSelectUsers, seriesBy])
 
-  const userIndicatorMode =
-    aggregateSelected || seriesBy !== 'user' ? 'checkbox' : 'legend'
-  const nodeIndicatorMode =
-    aggregateSelected || seriesBy !== 'node' ? 'checkbox' : 'legend'
+  const userIndicatorMode = seriesBy !== 'user' ? 'checkbox' : 'legend'
+  const nodeIndicatorMode = seriesBy !== 'node' ? 'checkbox' : 'legend'
 
   const showUsersTab = capabilities.canSelectUsers && activeTab === 'users'
 

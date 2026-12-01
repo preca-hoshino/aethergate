@@ -20,9 +20,6 @@ export const SERIES_COLORS = [
   '#f43f5e',
 ] as const
 
-export const AGGREGATE_SERIES_ID = '__aggregate__'
-export const AGGREGATE_SERIES_COLOR = '#2563eb'
-
 export function resolveDataBoardCapabilities(scope: DataBoardScope): DataBoardCapabilities {
   if (scope === 'admin') {
     return {

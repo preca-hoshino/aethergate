@@ -64,7 +64,6 @@ export function DataBoardPage() {
     capabilities,
     locale: i18n.language,
     deletedLabel: t('common.deleted'),
-    aggregateSeriesLabel: t('dataBoard.aggregateSeriesName'),
   })
 
   const isPendingNoData =
@@ -158,7 +157,6 @@ export function DataBoardPage() {
             measure={model.measure}
             direction={model.direction}
             seriesBy={model.seriesBy}
-            aggregateSelected={model.aggregateSelected}
             summaryTrafficTotal={model.summaryTrafficTotal}
             summaryUplinkBytes={model.summaryUplinkBytes}
             summaryDownlinkBytes={model.summaryDownlinkBytes}
@@ -171,7 +169,6 @@ export function DataBoardPage() {
             onMeasureChange={model.setMeasure}
             onDirectionChange={model.setDirection}
             onSeriesByChange={model.setSeriesBy}
-            onAggregateChange={model.setAggregateSelected}
             onResetFilters={model.resetAllFilters}
           />
         </CardHeader>
@@ -192,7 +189,6 @@ export function DataBoardPage() {
             <DataBoardFilterPanel
               capabilities={capabilities}
               seriesBy={model.seriesBy}
-              aggregateSelected={model.aggregateSelected}
               measure={model.measure}
               userItems={model.userItems}
               nodeItems={model.nodeItems}

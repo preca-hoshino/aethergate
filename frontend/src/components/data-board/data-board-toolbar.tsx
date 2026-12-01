@@ -2,8 +2,6 @@ import { RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type {
   DataBoardCapabilities,
@@ -17,7 +15,6 @@ interface DataBoardToolbarProps {
   measure: MeasureKind
   direction: DirectionKind
   seriesBy: SeriesDimension
-  aggregateSelected: boolean
   summaryTrafficTotal: number
   summaryUplinkBytes: number
   summaryDownlinkBytes: number
@@ -30,7 +27,6 @@ interface DataBoardToolbarProps {
   onMeasureChange: (value: MeasureKind) => void
   onDirectionChange: (value: DirectionKind) => void
   onSeriesByChange: (value: SeriesDimension) => void
-  onAggregateChange: (value: boolean) => void
   onResetFilters: () => void
 }
 
@@ -39,7 +35,6 @@ export function DataBoardToolbar({
   measure,
   direction,
   seriesBy,
-  aggregateSelected,
   summaryTrafficTotal,
   summaryUplinkBytes,
   summaryDownlinkBytes,
@@ -52,7 +47,6 @@ export function DataBoardToolbar({
   onMeasureChange,
   onDirectionChange,
   onSeriesByChange,
-  onAggregateChange,
   onResetFilters,
 }: DataBoardToolbarProps) {
   const { t } = useTranslation()
@@ -143,17 +137,6 @@ export function DataBoardToolbar({
             </TabsList>
           </Tabs>
         )}
-
-        <div className="flex items-center gap-2 rounded-md border px-2.5 py-1.5">
-          <Switch
-            id="data-board-aggregate"
-            checked={aggregateSelected}
-            onCheckedChange={onAggregateChange}
-          />
-          <Label htmlFor="data-board-aggregate" className="cursor-pointer text-xs font-medium">
-            {t('dataBoard.aggregate')}
-          </Label>
-        </div>
       </div>
     </div>
   )

@@ -449,8 +449,6 @@ export const en = {
       user: 'By User',
       node: 'By Node',
     },
-    aggregate: 'Aggregate',
-    aggregateSeriesName: 'Selected Total',
     summaryTraffic: 'Total {{total}}',
     summaryPeak: 'Peak {{peak}}',
     summaryCountUsers: '{{selected}}/{{total}} users',
