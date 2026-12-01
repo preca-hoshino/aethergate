@@ -53,6 +53,8 @@ pub struct LiveNodeMetric {
     pub active_connections: i32,
     /// Active users on the node.
     pub active_users: i32,
+    /// Active distinct client devices on the node.
+    pub active_devices: i64,
     /// Current node uptime in seconds.
     pub uptime_secs: i64,
 }

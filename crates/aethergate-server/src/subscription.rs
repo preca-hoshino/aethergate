@@ -153,6 +153,41 @@ struct SubUserRow {
     proxy_password: String,
 }
 
+/// Derives the Unicode regional indicator flag emoji for a 2-letter ISO country/region code.
+#[must_use]
+pub fn region_to_flag(code: &str) -> String {
+    let bytes = code.trim().as_bytes();
+    if bytes.len() != 2 || !bytes.iter().all(u8::is_ascii_alphabetic) {
+        return String::new();
+    }
+    let b0 = bytes[0].to_ascii_uppercase();
+    let b1 = bytes[1].to_ascii_uppercase();
+    if (b0 == b'X' && b1 == b'X') || (b0 == b'Z' && b1 == b'Z') {
+        return String::new();
+    }
+    let Some(c0) = char::from_u32(0x1F1E6 + u32::from(b0 - b'A')) else {
+        return String::new();
+    };
+    let Some(c1) = char::from_u32(0x1F1E6 + u32::from(b1 - b'A')) else {
+        return String::new();
+    };
+    let mut flag = String::with_capacity(8);
+    flag.push(c0);
+    flag.push(c1);
+    flag
+}
+
+/// Formats a subscription node display name with its leading region flag emoji when available.
+#[must_use]
+pub fn format_node_display_name(region: &str, name: &str) -> String {
+    let flag = region_to_flag(region);
+    if flag.is_empty() || name.starts_with(&flag) {
+        name.to_owned()
+    } else {
+        format!("{flag} {name}")
+    }
+}
+
 /// Authorized node inbound row loaded for a user.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct AuthorizedInboundRow {
@@ -162,8 +197,10 @@ pub struct AuthorizedInboundRow {
     pub node_name: String,
     /// Node public host/IP.
     pub host: String,
-    /// Node region label.
+    /// ISO 3166-1 alpha-2 region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Node shared TLS profile JSON.
     pub tls_profile_json: Value,
     /// Inbound tag.
@@ -183,8 +220,10 @@ pub struct RenderedSubscriptionLink {
     pub node_id: Uuid,
     /// Node display name.
     pub node_name: String,
-    /// Node region.
+    /// ISO 3166-1 alpha-2 region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Inbound tag.
     pub inbound_tag: String,
     /// Protocol identifier (`vless_reality`, `hysteria2`, `tuic`, `anytls`).
@@ -208,6 +247,7 @@ pub async fn load_authorized_inbounds_for_user(
             n.name AS node_name,
             n.host,
             n.region,
+            n.location,
             COALESCE(p.tls_profile, n.tls_profile) AS tls_profile_json,
             ni.tag,
             ni.listen_port,
@@ -244,7 +284,8 @@ pub fn render_inbound_uri(
     let tls: TlsProfile = serde_json::from_value(row.tls_profile_json.clone()).ok()?;
     let cfg: InboundProtocolConfig =
         serde_json::from_value(row.protocol_config_json.clone()).ok()?;
-    let label = urlencoding::encode(&format!("{} - {}", row.node_name, row.tag)).into_owned();
+    let display_name = format_node_display_name(&row.region, &row.node_name);
+    let label = urlencoding::encode(&format!("{display_name} - {}", row.tag)).into_owned();
     let host = &row.host;
     let port = row.listen_port;
 
@@ -348,7 +389,8 @@ fn render_singbox_outbound(
     let tls: TlsProfile = serde_json::from_value(row.tls_profile_json.clone()).ok()?;
     let cfg: InboundProtocolConfig =
         serde_json::from_value(row.protocol_config_json.clone()).ok()?;
-    let tag = format!("{}-{}", row.node_name, row.tag);
+    let display_name = format_node_display_name(&row.region, &row.node_name);
+    let tag = format!("{display_name}-{}", row.tag);
 
     match cfg {
         InboundProtocolConfig::VlessReality {
@@ -469,13 +511,14 @@ fn append_mihomo_proxy_entry(
         &tls.server_name
     };
 
+    let display_name = format_node_display_name(&row.region, &row.node_name);
     let proxy_name = match cfg {
         InboundProtocolConfig::VlessReality { .. } => {
-            format!("VLESS-Reality ({})", row.node_name)
+            format!("VLESS-Reality ({display_name})")
         }
-        InboundProtocolConfig::Hysteria2 { .. } => format!("Hysteria2 ({})", row.node_name),
-        InboundProtocolConfig::Tuic { .. } => format!("TUIC ({})", row.node_name),
-        InboundProtocolConfig::Anytls { .. } => format!("AnyTLS ({})", row.node_name),
+        InboundProtocolConfig::Hysteria2 { .. } => format!("Hysteria2 ({display_name})"),
+        InboundProtocolConfig::Tuic { .. } => format!("TUIC ({display_name})"),
+        InboundProtocolConfig::Anytls { .. } => format!("AnyTLS ({display_name})"),
     };
 
     match cfg {
@@ -580,8 +623,9 @@ pub fn render_mihomo_yaml(
         if let Some(proxy_name) =
             append_mihomo_proxy_entry(&mut out, row, proxy_uuid, proxy_password)
         {
+            let display_name = format_node_display_name(&row.region, &row.node_name);
             node_groups
-                .entry(row.node_name.clone())
+                .entry(display_name)
                 .or_default()
                 .push(proxy_name);
         }
@@ -793,6 +837,7 @@ mod tests {
             node_name: "Tokyo-01".to_owned(),
             host: "198.51.100.1".to_owned(),
             region: "JP".to_owned(),
+            location: "Tokyo".to_owned(),
             tls_profile_json: tls.clone(),
             tag: tag.to_owned(),
             listen_port: port,
@@ -820,7 +865,12 @@ mod tests {
             uid,
             "pw",
         );
-        assert!(vless.as_ref().is_some_and(|(p, u)| *p == ProtocolType::VlessReality && u.starts_with("vless://")));
+        let expected_vless_label = urlencoding::encode("🇯🇵 Tokyo-01 - in-vless").into_owned();
+        assert!(vless.as_ref().is_some_and(|(p, u)| {
+            *p == ProtocolType::VlessReality
+                && u.starts_with("vless://")
+                && u.ends_with(&format!("#{expected_vless_label}"))
+        }));
         let hy2 = render_inbound_uri(
             &base_row(
                 "in-hy2",
@@ -901,6 +951,7 @@ mod tests {
                 node_name: "CN-CKG-01".to_owned(),
                 host: "cn-ckg-01.example.com".to_owned(),
                 region: "CN".to_owned(),
+                location: "Chongqing".to_owned(),
                 tls_profile_json: tls.clone(),
                 tag: "in-vless".to_owned(),
                 listen_port: 30000,
@@ -924,6 +975,7 @@ mod tests {
                 node_name: "CN-CKG-01".to_owned(),
                 host: "cn-ckg-01.example.com".to_owned(),
                 region: "CN".to_owned(),
+                location: "Chongqing".to_owned(),
                 tls_profile_json: tls,
                 tag: "in-hy2".to_owned(),
                 listen_port: 30001,
@@ -947,14 +999,25 @@ mod tests {
             &MihomoTemplateSettings::default(),
         );
         assert!(yaml.contains("external-controller: 127.0.0.1:9090"));
-        assert!(yaml.contains("name: \"VLESS-Reality (CN-CKG-01)\""));
+        assert!(yaml.contains("name: \"VLESS-Reality (🇨🇳 CN-CKG-01)\""));
         assert!(yaml.contains("support-x25519mlkem768: true"));
-        assert!(yaml.contains("name: \"Hysteria2 (CN-CKG-01)\""));
+        assert!(yaml.contains("name: \"Hysteria2 (🇨🇳 CN-CKG-01)\""));
         assert!(yaml.contains("ports: 32000-32999"));
         assert!(yaml.contains("proxy-groups:"));
         assert!(yaml.contains("name: \"PROXY\""));
-        assert!(yaml.contains("name: \"CN-CKG-01\""));
+        assert!(yaml.contains("name: \"🇨🇳 CN-CKG-01\""));
         assert!(yaml.contains("rules:"));
+    }
+
+    #[test]
+    fn region_to_flag_and_display_name_work() {
+        assert_eq!(region_to_flag("jp"), "🇯🇵");
+        assert_eq!(region_to_flag("HK"), "🇭🇰");
+        assert_eq!(region_to_flag("xx"), "");
+        assert_eq!(region_to_flag("default"), "");
+        assert_eq!(format_node_display_name("jp", "Tokyo-01"), "🇯🇵 Tokyo-01");
+        assert_eq!(format_node_display_name("jp", "🇯🇵 Tokyo-01"), "🇯🇵 Tokyo-01");
+        assert_eq!(format_node_display_name("XX", "Custom-01"), "Custom-01");
     }
 
     #[test]

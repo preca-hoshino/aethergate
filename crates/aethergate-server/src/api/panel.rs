@@ -41,6 +41,128 @@ pub enum TriStateLimit {
     Set(i32),
 }
 
+/// Tri-state JSON field distinguishing omitted (`Unchanged`), `null` (`Clear`), and parent UUID (`Set`).
+#[derive(Debug, Default)]
+pub enum TriStateParent {
+    /// Field was omitted from the request payload.
+    #[default]
+    Unchanged,
+    /// Field was explicitly set to `null` (convert to physical host).
+    Clear,
+    /// Field was set to a parent physical node UUID.
+    Set(Uuid),
+}
+
+/// Deserializes a tri-state JSON parent UUID field.
+fn deserialize_tri_state_parent<'de, D>(deserializer: D) -> Result<TriStateParent, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Option::<Uuid>::deserialize(deserializer)? {
+        Some(v) => Ok(TriStateParent::Set(v)),
+        None => Ok(TriStateParent::Clear),
+    }
+}
+
+/// Trims a required string field for partial updates.
+fn normalize_non_empty_field(raw: &str, field: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Err(AppError::BadRequest(format!("{field} cannot be empty")))
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Notifies affected physical hosts after a node configuration or parent topology update.
+async fn notify_updated_node_hosts(
+    state: &AppState,
+    node_id: Uuid,
+    old_parent: Option<Uuid>,
+    parent_changed: bool,
+) -> AppResult<()> {
+    let mut notify_targets = HashSet::new();
+    let current_physical = resolve_physical_node_id(state, node_id).await?;
+    notify_targets.insert(current_physical);
+    if parent_changed && let Some(prev_parent) = old_parent {
+        notify_targets.insert(prev_parent);
+    }
+    for target_id in notify_targets {
+        let cfg_rev: i64 = sqlx::query_scalar(
+            r"
+            UPDATE nodes
+            SET config_revision = CASE WHEN id = $2 THEN config_revision ELSE config_revision + 1 END,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING config_revision
+            ",
+        )
+        .bind(target_id)
+        .bind(node_id)
+        .fetch_one(&state.db)
+        .await?;
+        state.push_node_event(
+            target_id,
+            NodeSseEvent::ConfigChanged {
+                config_revision: cfg_rev,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Validates and uppercases an ISO 3166-1 alpha-2 country/region code.
+fn normalize_region_code(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 2 || !trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(AppError::BadRequest(
+            "region must be a 2-letter ISO country/region code (e.g. JP, HK, US)".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_ascii_uppercase())
+}
+
+/// Validates that `parent_id` refers to an existing physical host and will not create cycles.
+async fn validate_node_parent_assignment(
+    state: &AppState,
+    node_id: Uuid,
+    parent_id: Option<Uuid>,
+) -> AppResult<()> {
+    let Some(pid) = parent_id else {
+        return Ok(());
+    };
+    if pid == node_id {
+        return Err(AppError::BadRequest(
+            "a node cannot be its own parent".to_owned(),
+        ));
+    }
+    let parent_of_parent: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT parent_node_id FROM nodes WHERE id = $1")
+            .bind(pid)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(grandparent) = parent_of_parent else {
+        return Err(AppError::BadRequest("parent node not found".to_owned()));
+    };
+    if grandparent.is_some() {
+        return Err(AppError::BadRequest(
+            "parent node must be a physical host (nested logical nodes are not allowed)".to_owned(),
+        ));
+    }
+    let has_children: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM nodes WHERE parent_node_id = $1)")
+            .bind(node_id)
+            .fetch_one(&state.db)
+            .await?;
+    if has_children {
+        return Err(AppError::BadRequest(
+            "cannot assign a parent to a physical host that already has logical child nodes"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Deserializes a tri-state JSON integer limit field.
 fn deserialize_tri_state_limit<'de, D>(deserializer: D) -> Result<TriStateLimit, D::Error>
 where
@@ -334,8 +456,10 @@ pub struct NodeSummaryDto {
     pub name: String,
     /// Public host/IP.
     pub host: String,
-    /// Region label.
+    /// ISO 3166-1 alpha-2 region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Status (`online`, `offline`, `degraded`).
     pub status: String,
     /// Tags array JSON.
@@ -354,6 +478,8 @@ pub struct NodeSummaryDto {
     pub active_connections: i32,
     /// Active users.
     pub active_users: i32,
+    /// Active distinct client devices (unique IPs) on this node.
+    pub active_devices: i64,
     /// Uptime in seconds.
     pub uptime_secs: i64,
     /// Last heartbeat timestamp.
@@ -376,9 +502,10 @@ pub async fn list_nodes(
     let rows = sqlx::query_as::<_, NodeSummaryDto>(
         r"
         SELECT
-            n.id, n.parent_node_id, n.name, n.host, n.region, n.status, n.tags,
+            n.id, n.parent_node_id, n.name, n.host, n.region, n.location, n.status, n.tags,
             n.config_revision, n.user_revision, n.cadence_mode,
             n.cpu_pct, n.mem_pct, n.active_connections, n.active_users,
+            COALESCE(sess.active_devices, 0)::bigint AS active_devices,
             n.uptime_secs, n.last_seen_at,
             COALESCE(ic.cnt, 0) AS inbound_count,
             COALESCE(mt.uplink_bytes, 0) AS month_uplink_bytes,
@@ -390,6 +517,17 @@ pub async fn list_nodes(
             WHERE enabled = TRUE
             GROUP BY node_id
         ) ic ON ic.node_id = n.id
+        LEFT JOIN (
+            SELECT
+                s.node_id,
+                COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices
+            FROM user_node_sessions s
+            JOIN nodes n2 ON n2.id = s.node_id
+            WHERE n2.status = 'online'
+              AND s.connection_count > 0
+              AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+            GROUP BY s.node_id
+        ) sess ON sess.node_id = n.id
         LEFT JOIN node_monthly_traffic mt
             ON mt.node_id = n.id AND mt.stat_month = $1
         ORDER BY n.name ASC
@@ -409,9 +547,12 @@ pub struct CreateNodeRequest {
     pub name: String,
     /// Public IP or domain.
     pub host: String,
-    /// Region tag.
+    /// ISO 3166-1 alpha-2 region code.
     #[serde(default = "default_region")]
     pub region: String,
+    /// Concrete location description.
+    #[serde(default)]
+    pub location: String,
     /// Optional metadata tags.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -425,9 +566,9 @@ pub struct CreateNodeRequest {
     pub dns_route: Option<Value>,
 }
 
-/// Default region label.
+/// Default ISO region code when unspecified.
 fn default_region() -> String {
-    "default".to_owned()
+    "XX".to_owned()
 }
 
 /// Response returned on node creation or secret rotation.
@@ -447,19 +588,24 @@ pub async fn create_node(
     AdminUser(admin): AdminUser,
     Json(req): Json<CreateNodeRequest>,
 ) -> AppResult<(StatusCode, Json<NodeBootstrapResponse>)> {
-    if req.name.trim().is_empty() || req.host.trim().is_empty() {
+    let trimmed_name = req.name.trim();
+    let trimmed_host = req.host.trim();
+    if trimmed_name.is_empty() || trimmed_host.is_empty() {
         return Err(AppError::BadRequest(
             "name and host are required".to_owned(),
         ));
     }
-
+    let normalized_region = normalize_region_code(&req.region)?;
+    let trimmed_location = req.location.trim();
     let node_id = Uuid::new_v4();
+    validate_node_parent_assignment(&state, node_id, req.parent_node_id).await?;
+
     let hmac_secret = generate_node_hmac_secret();
     let encrypted = encrypt_secret(&state.master_key, hmac_secret.as_bytes())
         .map_err(|e| AppError::Internal(anyhow::anyhow!("secret encryption failed: {e}")))?;
 
     let tls = req.tls_profile.unwrap_or_else(|| TlsProfile {
-        server_name: req.host.clone(),
+        server_name: trimmed_host.to_owned(),
         ..TlsProfile::default()
     });
     let tls_json = serde_json::to_value(&tls)
@@ -473,17 +619,18 @@ pub async fn create_node(
     sqlx::query(
         r"
         INSERT INTO nodes (
-            id, parent_node_id, name, host, region, tags,
+            id, parent_node_id, name, host, region, location, tags,
             hmac_secret_enc, tls_profile, outbounds, dns_route
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ",
     )
     .bind(node_id)
     .bind(req.parent_node_id)
-    .bind(req.name.trim())
-    .bind(req.host.trim())
-    .bind(req.region.trim())
+    .bind(trimmed_name)
+    .bind(trimmed_host)
+    .bind(&normalized_region)
+    .bind(trimmed_location)
     .bind(tags_json)
     .bind(encrypted)
     .bind(tls_json)
@@ -498,7 +645,12 @@ pub async fn create_node(
         "node.create",
         "node",
         Some(&node_id.to_string()),
-        json!({ "name": req.name, "host": req.host }),
+        json!({
+            "name": trimmed_name,
+            "host": trimmed_host,
+            "region": normalized_region,
+            "location": trimmed_location,
+        }),
     )
     .await?;
 
@@ -506,7 +658,7 @@ pub async fn create_node(
         StatusCode::CREATED,
         Json(NodeBootstrapResponse {
             node_id,
-            name: req.name,
+            name: trimmed_name.to_owned(),
             hmac_secret,
         }),
     ))
@@ -523,8 +675,10 @@ pub struct NodeDetailDto {
     pub name: String,
     /// Public host.
     pub host: String,
-    /// Region label.
+    /// ISO 3166-1 alpha-2 region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Node status.
     pub status: String,
     /// Plaintext HMAC secret for `config.agent.toml`.
@@ -556,8 +710,10 @@ struct NodeRecordRow {
     name: String,
     /// Public host.
     host: String,
-    /// Region.
+    /// Region code.
     region: String,
+    /// Location description.
+    location: String,
     /// Status.
     status: String,
     /// Encrypted HMAC secret.
@@ -605,7 +761,7 @@ pub async fn get_node_detail(
 ) -> AppResult<Json<NodeDetailDto>> {
     let node = sqlx::query_as::<_, NodeRecordRow>(
         r"
-        SELECT id, parent_node_id, name, host, region, status, hmac_secret_enc, tags, config_revision, user_revision, tls_profile, outbounds, dns_route
+        SELECT id, parent_node_id, name, host, region, location, status, hmac_secret_enc, tags, config_revision, user_revision, tls_profile, outbounds, dns_route
         FROM nodes WHERE id = $1
         ",
     )
@@ -660,6 +816,7 @@ pub async fn get_node_detail(
         name: node.name,
         host: node.host,
         region: node.region,
+        location: node.location,
         status: node.status,
         hmac_secret,
         tags,
@@ -679,8 +836,13 @@ pub struct UpdateNodeRequest {
     pub name: Option<String>,
     /// Updated host.
     pub host: Option<String>,
-    /// Updated region.
+    /// Updated ISO 3166-1 alpha-2 region code.
     pub region: Option<String>,
+    /// Updated concrete location description.
+    pub location: Option<String>,
+    /// Updated parent physical node UUID (`null` converts to physical node).
+    #[serde(default, deserialize_with = "deserialize_tri_state_parent")]
+    pub parent_node_id: TriStateParent,
     /// Updated tags.
     pub tags: Option<Vec<String>>,
     /// Updated custom outbounds JSON array.
@@ -696,31 +858,70 @@ pub async fn update_node(
     Path(node_id): Path<Uuid>,
     Json(req): Json<UpdateNodeRequest>,
 ) -> AppResult<StatusCode> {
+    let old_parent: Option<Uuid> =
+        sqlx::query_scalar("SELECT parent_node_id FROM nodes WHERE id = $1")
+            .bind(node_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("node not found".to_owned()))?;
+
+    let normalized_name = req
+        .name
+        .as_deref()
+        .map(|raw| normalize_non_empty_field(raw, "name"))
+        .transpose()?;
+    let normalized_host = req
+        .host
+        .as_deref()
+        .map(|raw| normalize_non_empty_field(raw, "host"))
+        .transpose()?;
+    let normalized_region = req
+        .region
+        .as_deref()
+        .map(normalize_region_code)
+        .transpose()?;
+    let normalized_location = req.location.map(|raw| raw.trim().to_owned());
+
+    let (update_parent, next_parent) = match req.parent_node_id {
+        TriStateParent::Unchanged => (false, old_parent),
+        TriStateParent::Clear => (true, None),
+        TriStateParent::Set(pid) => {
+            validate_node_parent_assignment(&state, node_id, Some(pid)).await?;
+            (true, Some(pid))
+        }
+    };
+    let parent_changed = update_parent && next_parent != old_parent;
+
     let tags_json = req
         .tags
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| AppError::BadRequest(format!("invalid tags: {e}")))?;
-    let bump_cfg = req.outbounds.is_some() || req.dns_route.is_some();
+    let bump_cfg = req.outbounds.is_some() || req.dns_route.is_some() || parent_changed;
 
-    let res = sqlx::query(
+    sqlx::query(
         r"
         UPDATE nodes
         SET name = COALESCE($2, name),
             host = COALESCE($3, host),
             region = COALESCE($4, region),
-            tags = COALESCE($5, tags),
-            outbounds = COALESCE($6, outbounds),
-            dns_route = COALESCE($7, dns_route),
-            config_revision = CASE WHEN $8 THEN config_revision + 1 ELSE config_revision END,
+            location = COALESCE($5, location),
+            parent_node_id = CASE WHEN $6 THEN $7 ELSE parent_node_id END,
+            tags = COALESCE($8, tags),
+            outbounds = COALESCE($9, outbounds),
+            dns_route = COALESCE($10, dns_route),
+            config_revision = CASE WHEN $11 THEN config_revision + 1 ELSE config_revision END,
             updated_at = NOW()
         WHERE id = $1
         ",
     )
     .bind(node_id)
-    .bind(req.name)
-    .bind(req.host)
-    .bind(req.region)
+    .bind(normalized_name)
+    .bind(normalized_host)
+    .bind(normalized_region)
+    .bind(normalized_location)
+    .bind(update_parent)
+    .bind(next_parent)
     .bind(tags_json)
     .bind(req.outbounds)
     .bind(req.dns_route)
@@ -728,31 +929,8 @@ pub async fn update_node(
     .execute(&state.db)
     .await?;
 
-    if res.rows_affected() == 0 {
-        return Err(AppError::NotFound("node not found".to_owned()));
-    }
-
     if bump_cfg {
-        let target_id = resolve_physical_node_id(&state, node_id).await?;
-        let cfg_rev: i64 = sqlx::query_scalar(
-            r"
-            UPDATE nodes
-            SET config_revision = CASE WHEN id = $2 THEN config_revision ELSE config_revision + 1 END,
-                updated_at = NOW()
-            WHERE id = $1
-            RETURNING config_revision
-            ",
-        )
-        .bind(target_id)
-        .bind(node_id)
-        .fetch_one(&state.db)
-        .await?;
-        state.push_node_event(
-            target_id,
-            NodeSseEvent::ConfigChanged {
-                config_revision: cfg_rev,
-            },
-        );
+        notify_updated_node_hosts(&state, node_id, old_parent, parent_changed).await?;
     }
 
     record_audit_log(
@@ -761,11 +939,242 @@ pub async fn update_node(
         "node.update",
         "node",
         Some(&node_id.to_string()),
-        json!({ "bump_cfg": bump_cfg }),
+        json!({ "bump_cfg": bump_cfg, "parent_changed": parent_changed }),
     )
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Active client session row on a node returned by `GET /api/v1/nodes/{id}/sessions`.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct NodeSessionDto {
+    /// User UUID.
+    pub user_id: Uuid,
+    /// User display name.
+    pub display_name: String,
+    /// Immutable proxy username.
+    pub proxy_username: String,
+    /// Normalized client source IP.
+    pub client_ip: String,
+    /// Active connection count.
+    pub connection_count: i32,
+    /// First observed timestamp.
+    pub first_seen_at: DateTime<Utc>,
+    /// Most recent heartbeat timestamp.
+    pub last_seen_at: DateTime<Utc>,
+}
+
+/// `GET /api/v1/nodes/{id}/sessions` - lists active user devices & connections on a node.
+pub async fn list_node_sessions(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(node_id): Path<Uuid>,
+) -> AppResult<Json<Vec<NodeSessionDto>>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM nodes WHERE id = $1)")
+        .bind(node_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("node not found".to_owned()));
+    }
+
+    let rows = sqlx::query_as::<_, NodeSessionDto>(
+        r"
+        SELECT
+            s.user_id,
+            u.display_name,
+            u.proxy_username,
+            s.client_ip,
+            s.connection_count,
+            s.first_seen_at,
+            s.last_seen_at
+        FROM user_node_sessions s
+        JOIN users u ON u.id = s.user_id
+        JOIN nodes n ON n.id = s.node_id
+        WHERE s.node_id = $1
+          AND n.status = 'online'
+          AND u.deleted_at IS NULL
+          AND s.connection_count > 0
+          AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+        ORDER BY s.connection_count DESC, s.last_seen_at DESC, s.client_ip ASC
+        ",
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+/// Request payload for `POST /api/v1/nodes/batch`.
+#[derive(Debug, Deserialize)]
+pub struct BatchNodesRequest {
+    /// Target node UUIDs.
+    pub node_ids: Vec<Uuid>,
+    /// Batch action (`reload` or `delete`).
+    pub action: String,
+}
+
+/// Response summary for `POST /api/v1/nodes/batch`.
+#[derive(Debug, Serialize)]
+pub struct BatchNodesResponse {
+    /// Number of nodes affected.
+    pub affected_count: usize,
+    /// Number of physical nodes notified via SSE.
+    pub notified_nodes: usize,
+}
+
+/// `POST /api/v1/nodes/batch` - performs batch reload or delete across selected nodes.
+pub async fn batch_nodes_action(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Json(req): Json<BatchNodesRequest>,
+) -> AppResult<Json<BatchNodesResponse>> {
+    let mut seen = HashSet::new();
+    let node_ids: Vec<Uuid> = req
+        .node_ids
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if node_ids.is_empty() {
+        return Err(AppError::BadRequest("node_ids cannot be empty".to_owned()));
+    }
+
+    let resp = match req.action.as_str() {
+        "reload" => batch_reload_nodes(&state, admin.id, &node_ids).await?,
+        "delete" => batch_delete_nodes(&state, admin.id, &node_ids).await?,
+        _ => {
+            return Err(AppError::BadRequest(
+                "action must be 'reload' or 'delete'".to_owned(),
+            ));
+        }
+    };
+
+    Ok(Json(resp))
+}
+
+/// Dispatches deduplicated `reload_singbox` commands to physical hosts covering `node_ids`.
+async fn batch_reload_nodes(
+    state: &AppState,
+    admin_id: Uuid,
+    node_ids: &[Uuid],
+) -> AppResult<BatchNodesResponse> {
+    let existing_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM nodes WHERE id = ANY($1)")
+            .bind(node_ids)
+            .fetch_one(&state.db)
+            .await?;
+    let physical_ids = resolve_physical_node_ids(state, node_ids).await?;
+    let payload = json!({});
+
+    for &target_id in &physical_ids {
+        let command_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'reload_singbox', $3)",
+        )
+        .bind(command_id)
+        .bind(target_id)
+        .bind(&payload)
+        .execute(&state.db)
+        .await?;
+
+        state.push_node_event(
+            target_id,
+            NodeSseEvent::CommandIssued {
+                command_id,
+                action: "reload_singbox".to_owned(),
+                proxy_username: None,
+                target_ips: Vec::new(),
+                target_inbounds: None,
+                max_connections: None,
+            },
+        );
+    }
+
+    let affected_count = usize::try_from(existing_count).unwrap_or(0);
+    let notified_nodes = physical_ids.len();
+    record_audit_log(
+        state,
+        admin_id,
+        "node.batch.reload",
+        "node",
+        None,
+        json!({
+            "node_ids": node_ids,
+            "affected_count": affected_count,
+            "notified_nodes": notified_nodes,
+        }),
+    )
+    .await?;
+
+    Ok(BatchNodesResponse {
+        affected_count,
+        notified_nodes,
+    })
+}
+
+/// Deletes selected nodes and notifies any surviving physical parent nodes whose children were removed.
+async fn batch_delete_nodes(
+    state: &AppState,
+    admin_id: Uuid,
+    node_ids: &[Uuid],
+) -> AppResult<BatchNodesResponse> {
+    let parent_rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT parent_node_id FROM nodes WHERE id = ANY($1) AND parent_node_id IS NOT NULL",
+    )
+    .bind(node_ids)
+    .fetch_all(&state.db)
+    .await?;
+    let deleted_set: HashSet<Uuid> = node_ids.iter().copied().collect();
+    let surviving_parents: Vec<Uuid> = parent_rows
+        .into_iter()
+        .filter(|pid| !deleted_set.contains(pid))
+        .collect();
+
+    let res = sqlx::query("DELETE FROM nodes WHERE id = ANY($1)")
+        .bind(node_ids)
+        .execute(&state.db)
+        .await?;
+    let affected_count = usize::try_from(res.rows_affected()).unwrap_or(0);
+
+    let mut notified_nodes = 0usize;
+    for pid in surviving_parents {
+        if let Some(cfg_rev) = sqlx::query_scalar::<_, i64>(
+            "UPDATE nodes SET config_revision = config_revision + 1, updated_at = NOW() WHERE id = $1 RETURNING config_revision",
+        )
+        .bind(pid)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            state.push_node_event(
+                pid,
+                NodeSseEvent::ConfigChanged {
+                    config_revision: cfg_rev,
+                },
+            );
+            notified_nodes += 1;
+        }
+    }
+
+    record_audit_log(
+        state,
+        admin_id,
+        "node.batch.delete",
+        "node",
+        None,
+        json!({
+            "node_ids": node_ids,
+            "affected_count": affected_count,
+            "notified_nodes": notified_nodes,
+        }),
+    )
+    .await?;
+
+    Ok(BatchNodesResponse {
+        affected_count,
+        notified_nodes,
+    })
 }
 
 /// `DELETE /api/v1/nodes/{id}`
@@ -2833,8 +3242,10 @@ pub struct NodeMonthlyTrafficDto {
     pub node_id: Uuid,
     /// Node name.
     pub node_name: String,
-    /// Region.
+    /// Region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Status.
     pub status: String,
     /// Monthly uplink bytes.
@@ -2857,7 +3268,7 @@ pub async fn get_analytics_nodes(
     let rows = sqlx::query_as::<_, NodeMonthlyTrafficDto>(
         r"
         SELECT
-            n.id AS node_id, n.name AS node_name, n.region, n.status,
+            n.id AS node_id, n.name AS node_name, n.region, n.location, n.status,
             COALESCE(t.uplink_bytes, 0) AS uplink_bytes,
             COALESCE(t.downlink_bytes, 0) AS downlink_bytes,
             COALESCE(t.peak_uplink_bps, 0) AS peak_uplink_bps,
@@ -3046,8 +3457,10 @@ pub struct DataBoardNodeDto {
     pub node_id: Uuid,
     /// Node display name.
     pub node_name: String,
-    /// Node region label.
+    /// ISO 3166-1 alpha-2 region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Node liveness status (`online`, `offline`, `degraded`).
     pub status: String,
     /// Total monthly uplink bytes (global for admin, self-only for user).
@@ -3143,6 +3556,7 @@ async fn load_admin_data_board(
             n.id AS node_id,
             n.name AS node_name,
             n.region,
+            n.location,
             n.status,
             COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
             COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes,
@@ -3227,6 +3641,7 @@ async fn load_self_data_board(
             n.id AS node_id,
             n.name AS node_name,
             n.region,
+            n.location,
             n.status,
             COALESCE(unm.uplink_bytes, 0)::bigint AS total_uplink_bytes,
             COALESCE(unm.downlink_bytes, 0)::bigint AS total_downlink_bytes,
@@ -3394,8 +3809,10 @@ pub struct PortalNodeUsageDto {
     pub node_id: Uuid,
     /// Node name.
     pub node_name: String,
-    /// Node region.
+    /// ISO 3166-1 alpha-2 region code.
     pub region: String,
+    /// Concrete location description.
+    pub location: String,
     /// Node status.
     pub status: String,
     /// Monthly uplink bytes on this node.
@@ -3436,6 +3853,7 @@ pub async fn get_portal_summary(
             n.id AS node_id,
             n.name AS node_name,
             n.region,
+            n.location,
             n.status,
             COALESCE(unm.uplink_bytes, 0) AS uplink_bytes,
             COALESCE(unm.downlink_bytes, 0) AS downlink_bytes
@@ -3495,6 +3913,7 @@ pub async fn get_portal_subscriptions(
                     node_id: row.node_id,
                     node_name: row.node_name.clone(),
                     region: row.region.clone(),
+                    location: row.location.clone(),
                     inbound_tag: row.tag.clone(),
                     protocol,
                     uri,
@@ -3608,5 +4027,14 @@ mod tests {
         assert_eq!(data_board_scope_for_role("admin"), "admin");
         assert_eq!(data_board_scope_for_role("user"), "self");
         assert_eq!(data_board_scope_for_role(""), "self");
+    }
+
+    #[test]
+    fn normalize_region_code_validates_two_letter_codes() {
+        assert_eq!(normalize_region_code(" jp ").ok(), Some("JP".to_owned()));
+        assert_eq!(normalize_region_code("HK").ok(), Some("HK".to_owned()));
+        assert!(normalize_region_code("").is_err());
+        assert!(normalize_region_code("Tokyo").is_err());
+        assert!(normalize_region_code("12").is_err());
     }
 }

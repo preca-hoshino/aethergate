@@ -21,19 +21,9 @@ async fn healthz() -> StatusCode {
     StatusCode::OK
 }
 
-/// Builds the complete Axum router with middleware layers.
-pub fn build_router(state: AppState) -> Router {
-    let open_api = Router::new()
-        .route("/auth/verify", post(open::open_auth_verify))
-        .route("/auth/client", post(open::open_auth_client))
-        .route("/config", get(open::open_get_config))
-        .route("/users", get(open::open_get_users))
-        .route("/report/status", post(open::open_report_status))
-        .route("/report/telemetry", post(open::open_report_telemetry))
-        .route("/events", get(open::open_sse_events))
-        .route("/commands/{id}/ack", post(open::open_ack_command));
-
-    let panel_api = Router::new()
+/// Builds the admin/portal panel API sub-router (`/api/v1/*`).
+fn build_panel_api_router() -> Router<AppState> {
+    Router::new()
         .route("/auth/providers", get(get_auth_providers))
         .route("/auth/oidc/login", get(oidc_login))
         .route("/auth/oidc/callback", get(oidc_callback))
@@ -41,6 +31,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/me", get(get_me))
         .route("/ws/realtime", get(ws::ws_realtime))
         .route("/nodes", get(panel::list_nodes).post(panel::create_node))
+        .route("/nodes/batch", post(panel::batch_nodes_action))
         .route(
             "/nodes/reality-keypair",
             post(panel::generate_reality_keypair_endpoint),
@@ -51,6 +42,7 @@ pub fn build_router(state: AppState) -> Router {
                 .patch(panel::update_node)
                 .delete(panel::delete_node),
         )
+        .route("/nodes/{id}/sessions", get(panel::list_node_sessions))
         .route("/nodes/{id}/inbounds", put(panel::replace_node_inbounds))
         .route(
             "/nodes/{id}/tls-profile",
@@ -112,7 +104,22 @@ pub fn build_router(state: AppState) -> Router {
             "/settings/mihomo-template",
             get(panel::get_mihomo_template).put(panel::update_mihomo_template),
         )
-        .route("/system/about", get(panel::get_system_about));
+        .route("/system/about", get(panel::get_system_about))
+}
+
+/// Builds the complete Axum router with middleware layers.
+pub fn build_router(state: AppState) -> Router {
+    let open_api = Router::new()
+        .route("/auth/verify", post(open::open_auth_verify))
+        .route("/auth/client", post(open::open_auth_client))
+        .route("/config", get(open::open_get_config))
+        .route("/users", get(open::open_get_users))
+        .route("/report/status", post(open::open_report_status))
+        .route("/report/telemetry", post(open::open_report_telemetry))
+        .route("/events", get(open::open_sse_events))
+        .route("/commands/{id}/ack", post(open::open_ack_command));
+
+    let panel_api = build_panel_api_router();
 
     Router::new()
         .route("/healthz", get(healthz))

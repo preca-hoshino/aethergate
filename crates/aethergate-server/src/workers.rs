@@ -124,10 +124,23 @@ pub async fn fetch_live_node_metrics(state: &AppState) -> Result<Vec<LiveNodeMet
     sqlx::query_as::<_, LiveNodeMetric>(
         r"
         SELECT
-            id, name, status, cpu_pct, mem_pct,
-            active_connections, active_users, uptime_secs
-        FROM nodes
-        ORDER BY name ASC
+            n.id, n.name, n.status, n.cpu_pct, n.mem_pct,
+            n.active_connections, n.active_users,
+            COALESCE(sess.active_devices, 0)::bigint AS active_devices,
+            n.uptime_secs
+        FROM nodes n
+        LEFT JOIN (
+            SELECT
+                s.node_id,
+                COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices
+            FROM user_node_sessions s
+            JOIN nodes n2 ON n2.id = s.node_id
+            WHERE n2.status = 'online'
+              AND s.connection_count > 0
+              AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+            GROUP BY s.node_id
+        ) sess ON sess.node_id = n.id
+        ORDER BY n.name ASC
         ",
     )
     .fetch_all(&state.db)
