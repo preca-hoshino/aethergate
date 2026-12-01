@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Activity, LogOut, Settings } from 'lucide-react'
+import { Activity, LineChart, LogOut, Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AuthUser } from '@/types/api'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -51,6 +51,12 @@ export function ProfileDropdown({ user }: ProfileDropdownProps) {
               <Link to="/portal">
                 <Activity className="size-4" />
                 <span>{t('nav.userPortal')}</span>
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link to="/data-board">
+                <LineChart className="size-4" />
+                <span>{t('nav.dataBoard')}</span>
               </Link>
             </DropdownMenuItem>
             {user.role === 'admin' && (

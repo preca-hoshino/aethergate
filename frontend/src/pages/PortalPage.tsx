@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { currentStatMonth, formatBps, formatBytes } from '@/lib/formatters'
+import { currentStatMonth, formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import type { PortalSubscriptionLink, PortalSummary } from '@/types/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -101,7 +101,7 @@ export function PortalPage() {
             <CardTitle className="text-sm font-medium">{t('portal.kpi.peakBandwidth')}</CardTitle>
           </CardHeader>
           <CardContent className="font-mono text-sm">
-            ↓ {formatBps(summary.peak_downlink_bps)}
+            ↓ {formatBytesPerSecAsBps(summary.peak_downlink_bps)}
           </CardContent>
         </Card>
       </div>

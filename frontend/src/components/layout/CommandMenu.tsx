@@ -72,7 +72,10 @@ export function CommandMenu({ role = 'admin' }: CommandMenuProps) {
           { label: t('command.items.settings'), to: '/settings', icon: Settings },
           { label: t('command.items.portal'), to: '/portal', icon: Activity },
         ]
-      : [{ label: t('command.items.portal'), to: '/portal', icon: Activity }]
+      : [
+          { label: t('command.items.portal'), to: '/portal', icon: Activity },
+          { label: t('command.items.dataBoard'), to: '/data-board', icon: LineChart },
+        ]
 
   return (
     <CommandDialog

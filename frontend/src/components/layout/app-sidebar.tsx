@@ -53,6 +53,7 @@ export function AppSidebar({ user }: AppSidebarProps) {
 
   const userPortalItems: ReadonlyArray<NavItemConfig> = [
     { title: t('nav.myPortal'), to: '/portal', icon: Activity },
+    { title: t('nav.dataBoard'), to: '/data-board', icon: LineChart },
   ]
 
   return (

@@ -42,7 +42,7 @@ export function AdminShell({ user, children }: AdminShellProps) {
         )}
       >
         <Header fixed>
-          {isAdmin && <Search />}
+          <Search />
 
           <div className="ms-auto flex items-center gap-2">
             {isAdmin && (

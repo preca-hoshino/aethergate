@@ -21,6 +21,12 @@ export function formatBps(bps: number): string {
   return `${value >= 100 || exponent === 0 ? value.toFixed(0) : value.toFixed(2)} ${unit}`
 }
 
+/** Converts stored bytes/sec rates to bits/sec for human-readable bandwidth formatting. */
+export function formatBytesPerSecAsBps(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 bps'
+  return formatBps(bytesPerSec * 8)
+}
+
 export function currentStatMonth(): string {
   const now = new Date()
   const year = now.getFullYear()

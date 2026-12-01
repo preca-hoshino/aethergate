@@ -212,28 +212,50 @@ export interface TimeSeriesBucket {
   downlink_bytes: number
 }
 
-export interface UserTimeSeriesUser {
+export type DataBoardScope = 'admin' | 'self'
+
+export interface DataBoardUser {
   user_id: string
   display_name: string
   proxy_username: string
   is_deleted: boolean
   total_uplink_bytes: number
   total_downlink_bytes: number
+  peak_uplink_bps: number
+  peak_downlink_bps: number
 }
 
-export interface UserTimeSeriesPoint {
+export interface DataBoardNode {
+  node_id: string
+  node_name: string
+  region: string
+  status: string
+  total_uplink_bytes: number
+  total_downlink_bytes: number
+  peak_uplink_bps: number
+  peak_downlink_bps: number
+}
+
+export interface DataBoardPoint {
   bucket: string
   user_id: string
+  node_id: string
   uplink_bytes: number
   downlink_bytes: number
+  peak_uplink_bps: number
+  peak_downlink_bps: number
+  peak_total_bps: number
 }
 
-export interface UsersMonthlyTimeSeries {
+export interface DataBoardTimeSeries {
+  scope: DataBoardScope
   stat_month: string
   start_at: string
   end_at: string
-  users: UserTimeSeriesUser[]
-  points: UserTimeSeriesPoint[]
+  proxy_enabled: boolean
+  users: DataBoardUser[]
+  nodes: DataBoardNode[]
+  points: DataBoardPoint[]
 }
 
 export interface AuditLogRow {

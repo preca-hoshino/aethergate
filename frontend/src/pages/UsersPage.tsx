@@ -205,7 +205,7 @@ export function UsersPage() {
       void queryClient.invalidateQueries({ queryKey: ['users'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
-      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-data-board'] })
       toast.success(target.proxy_enabled ? t('users.toasts.grantsUpdated') : t('users.toasts.approved'))
     },
     onError: (err: Error) => {
@@ -232,7 +232,7 @@ export function UsersPage() {
       void queryClient.invalidateQueries({ queryKey: ['users'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
-      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-data-board'] })
       toast.success(
         t('users.toasts.accountTypeUpdated', {
           type:
@@ -279,7 +279,7 @@ export function UsersPage() {
       void queryClient.invalidateQueries({ queryKey: ['users'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
-      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-data-board'] })
       toast.success(t('users.toasts.deleted'))
     },
     onError: (err: Error) => {
@@ -293,7 +293,7 @@ export function UsersPage() {
       void queryClient.invalidateQueries({ queryKey: ['users'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-overview'] })
       void queryClient.invalidateQueries({ queryKey: ['analytics-users'] })
-      void queryClient.invalidateQueries({ queryKey: ['analytics-users-timeseries'] })
+      void queryClient.invalidateQueries({ queryKey: ['analytics-data-board'] })
       if (variables.action === 'set_account_type') {
         toast.success(
           t('users.toasts.batchAccountType', {
