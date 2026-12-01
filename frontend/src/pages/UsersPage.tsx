@@ -32,6 +32,7 @@ import type {
   UserSummary,
 } from '@/types/api'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { RegionFlag } from '@/components/region-flag'
 import {
   DataTable,
   DataTableBulkActions,
@@ -922,6 +923,7 @@ export function UsersPage() {
                               )
                             }}
                           />
+                          <RegionFlag region={n.region} />
                           <span>{n.name}</span>
                         </label>
                       ))

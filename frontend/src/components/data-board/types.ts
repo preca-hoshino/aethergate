@@ -20,6 +20,7 @@ export interface SelectableEntity {
   subLabelMono?: boolean
   avatarUrl?: string | null
   isDeleted?: boolean
+  flag?: string
   badge?: string
   status?: string
   color: string

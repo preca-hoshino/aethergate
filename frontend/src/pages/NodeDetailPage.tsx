@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
-import { ArrowLeft, KeyRound, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { ArrowLeft, KeyRound, Pencil, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import type { NodeDetail, NodeInboundSpec, ProtocolType, TlsProfile } from '@/types/api'
+import { formatNodeRegionSummary } from '@/lib/region'
+import type { NodeDetail, NodeInboundSpec, NodeSummary, ProtocolType, TlsProfile } from '@/types/api'
 import { AgentConfigSnippet } from '@/components/agent-config-snippet'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { NodeBasicDialog } from '@/components/node-basic-dialog'
+import { RegionFlag } from '@/components/region-flag'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -158,6 +161,10 @@ export function NodeDetailPage() {
     queryKey: ['node-detail', nodeId],
     queryFn: () => api.get<NodeDetail>(`/api/v1/nodes/${nodeId}`),
   })
+  const { data: allNodes = [] } = useQuery({
+    queryKey: ['nodes'],
+    queryFn: () => api.get<NodeSummary[]>('/api/v1/nodes'),
+  })
 
   const [inbounds, setInbounds] = useState<NodeInboundSpec[]>([])
   const [tls, setTls] = useState<TlsProfile>({
@@ -177,6 +184,7 @@ export function NodeDetailPage() {
   const [outbounds, setOutbounds] = useState<CustomOutboundItem[]>([])
   const [addProto, setAddProto] = useState<ProtocolType>('vless_reality')
   const [rotateOpen, setRotateOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
 
   useEffect(() => {
     if (node) {
@@ -356,10 +364,12 @@ export function NodeDetailPage() {
             </Link>
           </Button>
           <div className="flex items-center gap-2">
+            <RegionFlag region={node.region} className="text-2xl" showFallback />
             <h1 className="text-2xl font-bold tracking-tight">{node.name}</h1>
             <Badge variant={statusBadgeVariant}>{statusLabel}</Badge>
           </div>
           <p className="text-muted-foreground font-mono text-xs">
+            {formatNodeRegionSummary(node.region, node.location)} ·{' '}
             {t('nodeDetail.metaSummary', {
               host: node.host,
               cfgRev: node.config_revision,
@@ -368,16 +378,27 @@ export function NodeDetailPage() {
           </p>
         </div>
 
-        <Button
-          variant="outline"
-          disabled={reloadMutation.isPending}
-          onClick={() => {
-            reloadMutation.mutate()
-          }}
-        >
-          <RefreshCw className="size-4" />
-          <span>{t('nodeDetail.reloadSingbox')}</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setEditOpen(true)
+            }}
+          >
+            <Pencil className="size-4" />
+            <span>{t('nodes.actions.edit')}</span>
+          </Button>
+          <Button
+            variant="outline"
+            disabled={reloadMutation.isPending}
+            onClick={() => {
+              reloadMutation.mutate()
+            }}
+          >
+            <RefreshCw className="size-4" />
+            <span>{t('nodeDetail.reloadSingbox')}</span>
+          </Button>
+        </div>
       </div>
 
       <Tabs defaultValue="inbounds" className="space-y-4">
@@ -1124,6 +1145,13 @@ export function NodeDetailPage() {
         handleConfirm={() => {
           rotateSecretMutation.mutate()
         }}
+      />
+
+      <NodeBasicDialog
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        node={node}
+        allNodes={allNodes}
       />
     </div>
   )

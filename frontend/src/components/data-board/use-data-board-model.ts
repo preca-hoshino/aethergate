@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { DataBoardPoint, DataBoardTimeSeries } from '@/types/api'
+import { formatNodeRegionSummary, regionToFlag } from '@/lib/region'
 import { buildColorMap } from './capabilities'
 import type {
   BucketCellStat,
@@ -287,11 +288,13 @@ export function useDataBoardModel({
         ? (agg?.peakBps ?? 0)
         : (agg?.peakBps ?? pickEntityFallbackPeak(n.peak_uplink_bps, n.peak_downlink_bps, direction))
 
+      const regionText = formatNodeRegionSummary(n.region, n.location)
       return {
         id: n.node_id,
         kind: 'node' as const,
         label: n.node_name,
-        badge: n.region,
+        flag: regionToFlag(n.region),
+        badge: regionText === '—' ? undefined : regionText,
         status: n.status,
         color: nodeColorMap.get(n.node_id) ?? '#2563eb',
         selected: selectedNodeIds.has(n.node_id),

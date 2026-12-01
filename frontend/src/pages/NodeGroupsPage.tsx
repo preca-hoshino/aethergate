@@ -4,8 +4,10 @@ import { Boxes, Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
+import { formatNodeRegionSummary } from '@/lib/region'
 import type { NodeGroup, NodeSummary } from '@/types/api'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { RegionFlag } from '@/components/region-flag'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -130,8 +132,11 @@ export function NodeGroupsPage() {
                             )
                           }}
                         />
+                        <RegionFlag region={n.region} />
                         <span>{n.name}</span>
-                        <span className="text-muted-foreground text-xs">({n.region})</span>
+                        <span className="text-muted-foreground text-xs">
+                          ({formatNodeRegionSummary(n.region, n.location)})
+                        </span>
                       </label>
                     ))
                   )}

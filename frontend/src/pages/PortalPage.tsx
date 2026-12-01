@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
 import { currentStatMonth, formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import type { PortalSubscriptionLink, PortalSummary } from '@/types/api'
+import { RegionFlag } from '@/components/region-flag'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -150,7 +151,10 @@ export function PortalPage() {
               {summary.node_usage.map((n) => (
                 <Badge key={n.node_id} variant={n.status === 'online' ? 'success' : 'secondary'}>
                   <ShieldCheck className="size-3" />
-                  {n.node_name}: {formatBytes(n.uplink_bytes + n.downlink_bytes)}
+                  <RegionFlag region={n.region} className="text-xs" />
+                  <span>
+                    {n.node_name}: {formatBytes(n.uplink_bytes + n.downlink_bytes)}
+                  </span>
                 </Badge>
               ))}
             </div>
@@ -173,6 +177,7 @@ export function PortalPage() {
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
+                    <RegionFlag region={item.region} className="text-base" />
                     <span className="font-medium">{item.node_name}</span>
                     <Badge variant="outline">{item.protocol}</Badge>
                   </div>
