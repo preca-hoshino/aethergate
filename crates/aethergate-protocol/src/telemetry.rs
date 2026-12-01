@@ -109,6 +109,9 @@ pub struct TelemetrySample {
     pub downlink_bps: u64,
     /// Active connections observed for this user at window end.
     pub active_connections: u32,
+    /// Inbound tags where this user had active connections during this reporting window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_inbounds: Vec<String>,
 }
 
 /// Per-inbound protocol traffic delta slice for protocol analytics.
@@ -249,6 +252,7 @@ mod tests {
                 uplink_bps: 204,
                 downlink_bps: 819,
                 active_connections: 2,
+                active_inbounds: vec!["in-hy2-8443".to_owned()],
             }],
             inbound_slices: vec![InboundTelemetrySlice {
                 inbound_tag: "in-hy2-8443".to_owned(),

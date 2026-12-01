@@ -19,7 +19,7 @@ use aethergate_protocol::{
     decode_scoped_kick_proxy_username,
 };
 
-use crate::clash_client::{ClashClient, ConnectionSnapshot};
+use crate::clash_client::{ClashClient, ConnectionSnapshot, UserInboundSnapshot};
 use crate::client::OpenApiClient;
 use crate::config::AgentConfig;
 use crate::stager::stage_and_validate_config;
@@ -39,6 +39,8 @@ struct TelemetryBuffer {
     inbound_bytes: HashMap<String, (u64, u64)>,
     /// Latest per-user active connection count.
     user_conns: HashMap<String, u32>,
+    /// Inbound tags observed for each user across 2s samples in the current reporting window.
+    user_active_inbounds: HashMap<String, HashSet<String>>,
 }
 
 impl TelemetryBuffer {
@@ -49,11 +51,17 @@ impl TelemetryBuffer {
             user_bytes: HashMap::new(),
             inbound_bytes: HashMap::new(),
             user_conns: HashMap::new(),
+            user_active_inbounds: HashMap::new(),
         }
     }
 
-    /// Merges a 2s gRPC snapshot into the reporting window buffer.
-    fn merge_snapshot(&mut self, snap: &ParsedStatsSnapshot, conns: &HashMap<String, u32>) {
+    /// Merges a 2s gRPC snapshot and Clash connection snapshot into the reporting window buffer.
+    fn merge_snapshot(
+        &mut self,
+        snap: &ParsedStatsSnapshot,
+        conns: &HashMap<String, u32>,
+        per_user_inbounds: &HashMap<String, HashMap<Option<String>, UserInboundSnapshot>>,
+    ) {
         for (user, (up, down)) in &snap.users {
             let entry = self.user_bytes.entry(user.clone()).or_insert((0, 0));
             entry.0 = entry.0.saturating_add(*up);
@@ -66,6 +74,18 @@ impl TelemetryBuffer {
         }
         for (user, count) in conns {
             self.user_conns.insert(user.clone(), *count);
+        }
+        for (user, inbound_map) in per_user_inbounds {
+            for (tag_opt, inbound_snap) in inbound_map {
+                if inbound_snap.active_connections > 0
+                    && let Some(tag) = tag_opt.as_ref().filter(|t| !t.is_empty())
+                {
+                    self.user_active_inbounds
+                        .entry(user.clone())
+                        .or_default()
+                        .insert(tag.clone());
+                }
+            }
         }
     }
 
@@ -104,6 +124,11 @@ impl TelemetryBuffer {
                 )]
                 let downlink_bps = ((downlink_bytes as f64) / secs_f64) as u64;
                 let active_connections = self.user_conns.get(&proxy_username).copied().unwrap_or(0);
+                let mut active_inbounds: Vec<String> = self
+                    .user_active_inbounds
+                    .remove(&proxy_username)
+                    .map_or_default(|set| set.into_iter().collect());
+                active_inbounds.sort();
                 TelemetrySample {
                     proxy_username,
                     uplink_bytes,
@@ -111,6 +136,7 @@ impl TelemetryBuffer {
                     uplink_bps,
                     downlink_bps,
                     active_connections,
+                    active_inbounds,
                 }
             })
             .collect();
@@ -145,6 +171,7 @@ impl TelemetryBuffer {
         };
         self.window_start = now;
         self.user_conns.clear();
+        self.user_active_inbounds.clear();
         batch
     }
 }
@@ -461,7 +488,8 @@ impl AgentRuntime {
         });
 
         if let Ok(snap) = self.stats_client.query_and_reset().await {
-            self.buffer.merge_snapshot(&snap, &conn_snap.per_user);
+            self.buffer
+                .merge_snapshot(&snap, &conn_snap.per_user, &conn_snap.per_user_inbounds);
         }
 
         new_ip_detected
@@ -555,7 +583,7 @@ impl AgentRuntime {
             mem_used_mib,
             active_connections: self.last_active_conns,
             inbound_connections: self.last_inbound_conns.clone(),
-            active_users: u32::try_from(self.users.len()).unwrap_or(u32::MAX),
+            active_users: u32::try_from(self.last_user_presence.len()).unwrap_or(u32::MAX),
             user_presence: self.last_user_presence.clone(),
             config_revision: self.config_revision,
             user_revision: self.user_revision,
@@ -921,5 +949,52 @@ mod tests {
             resolve_kick_execution_target("ag_alice", None),
             Some(("ag_alice", None))
         );
+    }
+
+    #[test]
+    fn telemetry_buffer_records_and_resets_user_active_inbounds() {
+        let t0 = Utc::now();
+        let mut buf = TelemetryBuffer::new(t0);
+        let snap = ParsedStatsSnapshot {
+            users: HashMap::from([("ag_alice".to_owned(), (1000, 2000))]),
+            inbounds: HashMap::from([("in-hy2-relay".to_owned(), (1000, 2000))]),
+        };
+        let conns = HashMap::from([("ag_alice".to_owned(), 2)]);
+        let per_user_inbounds = HashMap::from([(
+            "ag_alice".to_owned(),
+            HashMap::from([
+                (
+                    Some("in-hy2-relay".to_owned()),
+                    UserInboundSnapshot {
+                        active_connections: 2,
+                        active_ips: HashMap::new(),
+                    },
+                ),
+                (
+                    Some("in-vless-pppoe".to_owned()),
+                    UserInboundSnapshot {
+                        active_connections: 0,
+                        active_ips: HashMap::new(),
+                    },
+                ),
+            ]),
+        )]);
+        buf.merge_snapshot(&snap, &conns, &per_user_inbounds);
+
+        let protos = HashMap::from([("in-hy2-relay".to_owned(), ProtocolType::Hysteria2)]);
+        let batch1 = buf.drain_batch(t0 + chrono::Duration::seconds(5), 1, 1, &protos);
+        assert_eq!(batch1.user_samples.len(), 1);
+        assert_eq!(
+            batch1.user_samples[0].active_inbounds,
+            vec!["in-hy2-relay".to_owned()]
+        );
+
+        let snap2 = ParsedStatsSnapshot {
+            users: HashMap::from([("ag_alice".to_owned(), (500, 500))]),
+            inbounds: HashMap::new(),
+        };
+        buf.merge_snapshot(&snap2, &HashMap::new(), &HashMap::new());
+        let batch2 = buf.drain_batch(t0 + chrono::Duration::seconds(10), 1, 1, &protos);
+        assert_eq!(batch2.user_samples[0].active_inbounds, Vec::<String>::new());
     }
 }
