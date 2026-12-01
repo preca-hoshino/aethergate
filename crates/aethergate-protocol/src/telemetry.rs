@@ -31,16 +31,32 @@ pub struct UserActiveIp {
     pub connections: u32,
 }
 
+/// Active user presence attributed to one sing-box inbound.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserInboundPresence {
+    /// Inbound tag, or `None` when the Clash API did not identify the inbound.
+    #[serde(default)]
+    pub inbound_tag: Option<String>,
+    /// Active connections for this user on this inbound.
+    pub active_connections: u32,
+    /// Per-client-IP counts for this user on this inbound.
+    #[serde(default)]
+    pub active_ips: Vec<UserActiveIp>,
+}
+
 /// Per-user real-time connection and source-IP presence reported in [`NodeStatusReport`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserPresenceReport {
     /// Immutable proxy username (`users.proxy_username`).
     pub proxy_username: String,
-    /// Current active connections observed for this user on the node.
+    /// Current active connections observed for this user across the node.
     pub active_connections: u32,
-    /// Deduplicated active client source IPs observed for this user on the node.
+    /// Deduplicated active client source IPs observed for this user across the node.
     #[serde(default)]
     pub active_ips: Vec<UserActiveIp>,
+    /// Per-inbound counts and IPs, allowing the server to attribute logical-node sessions.
+    #[serde(default)]
+    pub active_inbounds: Vec<UserInboundPresence>,
 }
 
 /// Periodic node health and resource status payload sent to `POST /api/open/v1/report/status`.
@@ -249,6 +265,14 @@ mod tests {
                 active_ips: vec![UserActiveIp {
                     ip: "203.0.113.10".to_owned(),
                     connections: 3,
+                }],
+                active_inbounds: vec![UserInboundPresence {
+                    inbound_tag: Some("in-jp-via-cn".to_owned()),
+                    active_connections: 3,
+                    active_ips: vec![UserActiveIp {
+                        ip: "203.0.113.10".to_owned(),
+                        connections: 3,
+                    }],
                 }],
             }],
             config_revision: 1,

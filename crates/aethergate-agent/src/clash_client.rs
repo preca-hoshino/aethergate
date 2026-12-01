@@ -46,6 +46,15 @@ struct ClashConnectionMetadata {
     inbound: Option<String>,
 }
 
+/// Per-user connection counts for one inbound on the local sing-box instance.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UserInboundSnapshot {
+    /// Active connection count on this inbound.
+    pub active_connections: u32,
+    /// Active connection counts grouped by normalized client source IP.
+    pub active_ips: HashMap<String, u32>,
+}
+
 /// Aggregated active connection counts and per-user source IPs from Clash `/connections`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ConnectionSnapshot {
@@ -57,6 +66,8 @@ pub struct ConnectionSnapshot {
     pub per_user_ips: HashMap<String, HashMap<String, u32>>,
     /// Active connection counts grouped by `sing-box` inbound tag.
     pub per_inbound: HashMap<String, u32>,
+    /// Active counts per `(proxy_username, inbound_tag)`; `None` means the inbound was unidentified.
+    pub per_user_inbounds: HashMap<String, HashMap<Option<String>, UserInboundSnapshot>>,
 }
 
 /// Normalizes a Clash `sourceIP` string (strips brackets/port/zone and unwraps IPv4-mapped IPv6).
@@ -110,12 +121,15 @@ fn aggregate_connections(resp: ClashConnectionsResponse) -> ConnectionSnapshot {
     let total = u32::try_from(resp.connections.len()).unwrap_or(u32::MAX);
     let mut per_user = HashMap::new();
     let mut per_user_ips: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    let mut per_user_inbounds: HashMap<String, HashMap<Option<String>, UserInboundSnapshot>> =
+        HashMap::new();
     let mut per_inbound = HashMap::new();
     for conn in resp.connections {
         if let Some(tag) = extract_inbound_tag(&conn.metadata) {
             let entry = per_inbound.entry(tag.to_owned()).or_insert(0_u32);
             *entry = entry.saturating_add(1);
         }
+        let inbound_tag = extract_inbound_tag(&conn.metadata).map(str::to_owned);
         let source_ip = conn
             .metadata
             .source_ip
@@ -124,9 +138,21 @@ fn aggregate_connections(resp: ClashConnectionsResponse) -> ConnectionSnapshot {
         if let Some(user) = conn.metadata.user.filter(|s| !s.is_empty()) {
             let entry = per_user.entry(user.clone()).or_insert(0_u32);
             *entry = entry.saturating_add(1);
+            let inbound_entry = per_user_inbounds
+                .entry(user.clone())
+                .or_default()
+                .entry(inbound_tag)
+                .or_default();
+            inbound_entry.active_connections = inbound_entry.active_connections.saturating_add(1);
             if let Some(ip) = source_ip {
-                let ip_entry = per_user_ips.entry(user).or_default().entry(ip).or_insert(0);
+                let ip_entry = per_user_ips
+                    .entry(user.clone())
+                    .or_default()
+                    .entry(ip.clone())
+                    .or_insert(0);
                 *ip_entry = ip_entry.saturating_add(1);
+                let inbound_ip_entry = inbound_entry.active_ips.entry(ip).or_insert(0);
+                *inbound_ip_entry = inbound_ip_entry.saturating_add(1);
             }
         }
     }
@@ -135,6 +161,7 @@ fn aggregate_connections(resp: ClashConnectionsResponse) -> ConnectionSnapshot {
         per_user,
         per_user_ips,
         per_inbound,
+        per_user_inbounds,
     }
 }
 
@@ -335,6 +362,20 @@ mod tests {
             assert_eq!(snap.per_inbound.get("in-cernet-vless"), Some(&1));
             assert_eq!(snap.per_inbound.get("in-cernet-hy2"), Some(&1));
             assert_eq!(snap.per_inbound.get("in-phys-tuic"), Some(&1));
+            assert_eq!(
+                snap.per_user_inbounds
+                    .get("ag_alice")
+                    .and_then(|inbounds| inbounds.get(&Some("in-cernet-vless".to_owned())))
+                    .map(|entry| entry.active_connections),
+                Some(1)
+            );
+            assert_eq!(
+                snap.per_user_inbounds
+                    .get("ag_alice")
+                    .and_then(|inbounds| inbounds.get(&Some("in-cernet-vless".to_owned())))
+                    .and_then(|entry| entry.active_ips.get("203.0.113.10")),
+                Some(&1)
+            );
         }
     }
 

@@ -15,7 +15,7 @@ use aethergate_protocol::{
     AuthorizedUserCredential, InboundTelemetrySlice, LocalAgentOverrides, NodeSseEvent,
     NodeStatusReport, NodeTemplate, NodeUsersSyncResponse, ProtocolType, ReportAckAction,
     ReportCadenceMode, TelemetryBatchRequest, TelemetrySample, TlsProfile, UserActiveIp,
-    UserDeltaOpKind, UserPresenceReport, UserSyncMode,
+    UserDeltaOpKind, UserInboundPresence, UserPresenceReport, UserSyncMode,
 };
 
 use crate::clash_client::{ClashClient, ConnectionSnapshot};
@@ -245,10 +245,36 @@ fn build_user_presence(snap: &ConnectionSnapshot) -> Vec<UserPresenceReport> {
                         .collect()
                 });
             active_ips.sort_by(|a, b| a.ip.cmp(&b.ip));
+            let mut active_inbounds: Vec<UserInboundPresence> = snap
+                .per_user_inbounds
+                .get(proxy_username)
+                .map_or_default(|inbounds| {
+                    inbounds
+                        .iter()
+                        .map(|(tag, snapshot)| {
+                            let mut active_ips: Vec<UserActiveIp> = snapshot
+                                .active_ips
+                                .iter()
+                                .map(|(ip, &connections)| UserActiveIp {
+                                    ip: ip.clone(),
+                                    connections,
+                                })
+                                .collect();
+                            active_ips.sort_by(|a, b| a.ip.cmp(&b.ip));
+                            UserInboundPresence {
+                                inbound_tag: tag.clone(),
+                                active_connections: snapshot.active_connections,
+                                active_ips,
+                            }
+                        })
+                        .collect()
+                });
+            active_inbounds.sort_by(|a, b| a.inbound_tag.cmp(&b.inbound_tag));
             UserPresenceReport {
                 proxy_username: proxy_username.clone(),
                 active_connections,
                 active_ips,
+                active_inbounds,
             }
         })
         .collect();
@@ -757,6 +783,7 @@ mod tests {
     use aethergate_protocol::UserDeltaEntry;
 
     use super::*;
+    use crate::clash_client::UserInboundSnapshot;
 
     #[test]
     fn build_user_presence_keeps_user_connection_and_device_counts() {
@@ -765,6 +792,25 @@ mod tests {
             per_user_ips: HashMap::from([(
                 "ag_test".to_owned(),
                 HashMap::from([("203.0.113.7".to_owned(), 2), ("2001:db8::1".to_owned(), 1)]),
+            )]),
+            per_user_inbounds: HashMap::from([(
+                "ag_test".to_owned(),
+                HashMap::from([
+                    (
+                        Some("in-hy2-relay".to_owned()),
+                        UserInboundSnapshot {
+                            active_connections: 2,
+                            active_ips: HashMap::from([("203.0.113.7".to_owned(), 2)]),
+                        },
+                    ),
+                    (
+                        Some("in-vless-relay".to_owned()),
+                        UserInboundSnapshot {
+                            active_connections: 1,
+                            active_ips: HashMap::from([("2001:db8::1".to_owned(), 1)]),
+                        },
+                    ),
+                ]),
             )]),
             ..ConnectionSnapshot::default()
         };
@@ -778,6 +824,13 @@ mod tests {
         assert_eq!(presence[0].active_ips[0].connections, 1);
         assert_eq!(presence[0].active_ips[1].ip, "203.0.113.7");
         assert_eq!(presence[0].active_ips[1].connections, 2);
+        assert_eq!(presence[0].active_inbounds.len(), 2);
+        assert_eq!(
+            presence[0].active_inbounds[0].inbound_tag.as_deref(),
+            Some("in-hy2-relay")
+        );
+        assert_eq!(presence[0].active_inbounds[0].active_connections, 2);
+        assert_eq!(presence[0].active_inbounds[1].active_connections, 1);
     }
 
     #[test]

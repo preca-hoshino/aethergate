@@ -1350,6 +1350,7 @@ pub async fn list_users(
             FROM user_node_sessions s
             JOIN nodes n ON n.id = s.node_id
             WHERE n.status = 'online'
+              AND s.connection_count > 0
               AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
             GROUP BY s.user_id
         ) sess ON sess.user_id = u.id
@@ -1893,7 +1894,7 @@ pub struct KickUserRequest {
 /// Active per-node client session row returned by `GET /api/v1/users/{id}/sessions`.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct UserSessionDto {
-    /// Physical node UUID.
+    /// Logical or physical node UUID where the client connection entered.
     pub node_id: Uuid,
     /// Node display name.
     pub node_name: String,
@@ -1936,6 +1937,7 @@ pub async fn list_user_sessions(
         JOIN nodes n ON n.id = s.node_id
         WHERE s.user_id = $1
           AND n.status = 'online'
+          AND s.connection_count > 0
           AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
         ORDER BY s.connection_count DESC, s.last_seen_at DESC, s.client_ip ASC
         ",

@@ -22,7 +22,7 @@ use aethergate_protocol::{
     HEADER_TIMESTAMP, InboundProtocolConfig, NodeAuthVerifyResponse, NodeConfigResponse,
     NodeInboundSpec, NodeSseEvent, NodeStatusReport, NodeTemplate, NodeUsersSyncResponse,
     OutboundSpec, ReportAckAction, ReportAckResponse, ReportCadenceMode, TelemetryBatchRequest,
-    TlsProfile, UserDeltaEntry, UserDeltaOpKind, UserPresenceReport, UserSyncMode,
+    TlsProfile, UserActiveIp, UserDeltaEntry, UserDeltaOpKind, UserPresenceReport, UserSyncMode,
     VerifyRequestParams, compile_singbox_config, compute_deterministic_etag, verify_request,
 };
 
@@ -751,68 +751,179 @@ async fn dispatch_limit_command(
     Ok(true)
 }
 
-/// Synchronizes per-user live connection/IP presence for `node_id` and enforces configured limits.
+/// A user/IP presence row assigned to its physical or logical node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AttributedUserSession {
+    /// Immutable proxy username.
+    proxy_username: String,
+    /// Logical or physical node that owns the inbound.
+    node_id: Uuid,
+    /// Normalized client IP, or empty when unavailable.
+    client_ip: String,
+    /// Active connections for this user, node, and IP.
+    connection_count: u32,
+}
+
+/// Distributes per-user connection/IP presence by inbound tag, preserving legacy reports.
+fn distribute_user_presence(
+    physical_node_id: Uuid,
+    inbound_owners: &HashMap<String, Uuid>,
+    user_presence: &[UserPresenceReport],
+) -> Vec<AttributedUserSession> {
+    let mut grouped: HashMap<(String, Uuid, String), u32> = HashMap::new();
+
+    for user in user_presence {
+        let mut add = |target_node: Uuid, ip: String, count: u32| {
+            if count > 0 {
+                let entry = grouped
+                    .entry((user.proxy_username.clone(), target_node, ip))
+                    .or_insert(0);
+                *entry = entry.saturating_add(count);
+            }
+        };
+
+        if user.active_inbounds.is_empty() {
+            // Older agents do not report inbound attribution; keep their sessions on the agent node.
+            add_legacy_user_presence(
+                physical_node_id,
+                &mut add,
+                user.active_connections,
+                &user.active_ips,
+            );
+            continue;
+        }
+
+        for inbound in &user.active_inbounds {
+            let target_node = inbound
+                .inbound_tag
+                .as_ref()
+                .and_then(|tag| inbound_owners.get(tag))
+                .copied()
+                .unwrap_or(physical_node_id);
+            let ip_connection_total = inbound
+                .active_ips
+                .iter()
+                .fold(0_u32, |total, ip| total.saturating_add(ip.connections));
+            for ip in &inbound.active_ips {
+                add(target_node, ip.ip.clone(), ip.connections);
+            }
+            // Keep connections whose source IP the core did not expose in the device-independent bucket.
+            add(
+                target_node,
+                String::new(),
+                inbound
+                    .active_connections
+                    .saturating_sub(ip_connection_total),
+            );
+        }
+    }
+
+    grouped
+        .into_iter()
+        .map(
+            |((proxy_username, node_id, client_ip), connection_count)| AttributedUserSession {
+                proxy_username,
+                node_id,
+                client_ip,
+                connection_count,
+            },
+        )
+        .collect()
+}
+
+/// Adds a legacy aggregate presence report to the physical agent node.
+fn add_legacy_user_presence(
+    physical_node_id: Uuid,
+    add: &mut impl FnMut(Uuid, String, u32),
+    active_connections: u32,
+    active_ips: &[UserActiveIp],
+) {
+    if active_ips.is_empty() {
+        add(physical_node_id, String::new(), active_connections);
+        return;
+    }
+    let ip_connection_total = active_ips
+        .iter()
+        .fold(0_u32, |total, ip| total.saturating_add(ip.connections));
+    for ip in active_ips {
+        add(physical_node_id, ip.ip.clone(), ip.connections);
+    }
+    add(
+        physical_node_id,
+        String::new(),
+        active_connections.saturating_sub(ip_connection_total),
+    );
+}
+
+/// Synchronizes live sessions across a physical node and its logical children, then enforces limits.
 async fn sync_user_node_sessions_and_enforce_limits(
     state: &AppState,
     node_id: Uuid,
     user_presence: &[UserPresenceReport],
 ) -> AppResult<()> {
-    sqlx::query("UPDATE user_node_sessions SET connection_count = 0 WHERE node_id = $1")
-        .bind(node_id)
-        .execute(&state.db)
-        .await?;
-
-    if user_presence.is_empty() {
-        return Ok(());
-    }
+    // Presence is reported by the physical agent, while a tagged inbound may belong to a logical
+    // child such as "JP-HND-01 via CN-SHA-02". Reset the entire family before applying this snapshot.
+    sqlx::query(
+        "UPDATE user_node_sessions SET connection_count = 0 WHERE node_id = $1 OR node_id IN (SELECT id FROM nodes WHERE parent_node_id = $1)",
+    )
+    .bind(node_id)
+    .execute(&state.db)
+    .await?;
 
     let usernames: Vec<String> = user_presence
         .iter()
         .map(|entry| entry.proxy_username.clone())
         .collect();
-
-    let resolved_users = sqlx::query_as::<_, PresenceUserRow>(
-        r"
-        SELECT id, proxy_username, max_devices, max_connections
-        FROM users
-        WHERE deleted_at IS NULL
-          AND proxy_username = ANY($1)
-        ",
-    )
-    .bind(&usernames)
-    .fetch_all(&state.db)
-    .await?;
-
+    let resolved_users = if usernames.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, PresenceUserRow>(
+            r"
+            SELECT id, proxy_username, max_devices, max_connections
+            FROM users
+            WHERE deleted_at IS NULL
+              AND proxy_username = ANY($1)
+            ",
+        )
+        .bind(&usernames)
+        .fetch_all(&state.db)
+        .await?
+    };
     let user_by_name: HashMap<&str, &PresenceUserRow> = resolved_users
         .iter()
         .map(|u| (u.proxy_username.as_str(), u))
         .collect();
 
+    let inbound_owners: Vec<(String, Uuid)> = sqlx::query_as(
+        r"
+        SELECT tag, node_id
+        FROM node_inbounds
+        WHERE node_id = $1 OR node_id IN (SELECT id FROM nodes WHERE parent_node_id = $1)
+        ",
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await?;
+    let inbound_owners: HashMap<String, Uuid> = inbound_owners.into_iter().collect();
+    let attributed = distribute_user_presence(node_id, &inbound_owners, user_presence);
+
     let mut upsert_user_ids: Vec<Uuid> = Vec::new();
+    let mut upsert_node_ids: Vec<Uuid> = Vec::new();
     let mut upsert_ips: Vec<String> = Vec::new();
     let mut upsert_conns: Vec<i32> = Vec::new();
     let mut limited_users: HashMap<Uuid, &PresenceUserRow> = HashMap::new();
 
-    for entry in user_presence {
-        let Some(&user) = user_by_name.get(entry.proxy_username.as_str()) else {
+    for session in attributed {
+        let Some(&user) = user_by_name.get(session.proxy_username.as_str()) else {
             continue;
         };
         if user.max_devices.is_some() || user.max_connections.is_some() {
             limited_users.insert(user.id, user);
         }
-        if entry.active_ips.is_empty() {
-            if entry.active_connections > 0 {
-                upsert_user_ids.push(user.id);
-                upsert_ips.push(String::new());
-                upsert_conns.push(i32::try_from(entry.active_connections).unwrap_or(i32::MAX));
-            }
-        } else {
-            for ip_entry in &entry.active_ips {
-                upsert_user_ids.push(user.id);
-                upsert_ips.push(ip_entry.ip.clone());
-                upsert_conns.push(i32::try_from(ip_entry.connections).unwrap_or(i32::MAX));
-            }
-        }
+        upsert_user_ids.push(user.id);
+        upsert_node_ids.push(session.node_id);
+        upsert_ips.push(session.client_ip);
+        upsert_conns.push(i32::try_from(session.connection_count).unwrap_or(i32::MAX));
     }
 
     if !upsert_user_ids.is_empty() {
@@ -821,16 +932,16 @@ async fn sync_user_node_sessions_and_enforce_limits(
             INSERT INTO user_node_sessions (
                 user_id, node_id, client_ip, connection_count, first_seen_at, last_seen_at
             )
-            SELECT v.uid, $1, v.ip, v.cnt, NOW(), NOW()
-            FROM UNNEST($2::uuid[], $3::text[], $4::int4[]) AS v(uid, ip, cnt)
+            SELECT v.uid, v.nid, v.ip, v.cnt, NOW(), NOW()
+            FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::int4[]) AS v(uid, nid, ip, cnt)
             ON CONFLICT (user_id, node_id, client_ip)
             DO UPDATE SET
                 connection_count = EXCLUDED.connection_count,
                 last_seen_at = NOW()
             ",
         )
-        .bind(node_id)
         .bind(&upsert_user_ids)
+        .bind(&upsert_node_ids)
         .bind(&upsert_ips)
         .bind(&upsert_conns)
         .execute(&state.db)
@@ -865,12 +976,13 @@ async fn enforce_user_device_limit(
         r"
         SELECT
             s.client_ip,
-            ARRAY_AGG(DISTINCT s.node_id) AS node_ids
+            ARRAY_AGG(DISTINCT COALESCE(n.parent_node_id, n.id)) AS node_ids
         FROM user_node_sessions s
         JOIN nodes n ON n.id = s.node_id
         WHERE s.user_id = $1
           AND n.status = 'online'
           AND s.client_ip <> ''
+          AND s.connection_count > 0
           AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
         GROUP BY s.client_ip
         ORDER BY MIN(s.first_seen_at) ASC, s.client_ip ASC
@@ -953,13 +1065,13 @@ async fn enforce_user_connection_limit(
     let node_conns = sqlx::query_as::<_, GlobalNodeConnRow>(
         r"
         SELECT
-            s.node_id,
+            COALESCE(n.parent_node_id, n.id) AS node_id,
             COALESCE(SUM(s.connection_count), 0)::bigint AS conns
         FROM user_node_sessions s
         JOIN nodes n ON n.id = s.node_id
         WHERE s.user_id = $1
           AND n.status = 'online'
-        GROUP BY s.node_id
+        GROUP BY COALESCE(n.parent_node_id, n.id)
         HAVING SUM(s.connection_count) > 0
         ORDER BY conns DESC
         ",
@@ -1313,6 +1425,7 @@ pub async fn open_ack_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aethergate_protocol::UserInboundPresence;
 
     #[test]
     fn distribute_node_connections_assigns_logical_nodes_independently() {
@@ -1353,5 +1466,86 @@ mod tests {
             distribute_node_connections(physical, &[logical], &HashMap::new(), 9, &HashMap::new());
         assert_eq!(result.get(&physical), Some(&9));
         assert_eq!(result.get(&logical), Some(&0));
+    }
+
+    #[test]
+    fn distribute_user_presence_assigns_relay_inbound_to_logical_node() {
+        let physical = Uuid::new_v4();
+        let logical_via = Uuid::new_v4();
+        let logical_direct = Uuid::new_v4();
+        let owners = HashMap::from([
+            ("in-hy2-relay".to_owned(), logical_via),
+            ("in-vless-relay".to_owned(), logical_via),
+            ("in-hy2-cernet".to_owned(), logical_direct),
+        ]);
+        let presence = vec![UserPresenceReport {
+            proxy_username: "ag_alice".to_owned(),
+            active_connections: 6,
+            active_ips: vec![UserActiveIp {
+                ip: "203.0.113.10".to_owned(),
+                connections: 6,
+            }],
+            active_inbounds: vec![
+                UserInboundPresence {
+                    inbound_tag: Some("in-hy2-relay".to_owned()),
+                    active_connections: 2,
+                    active_ips: vec![UserActiveIp {
+                        ip: "203.0.113.10".to_owned(),
+                        connections: 2,
+                    }],
+                },
+                UserInboundPresence {
+                    inbound_tag: Some("in-vless-relay".to_owned()),
+                    active_connections: 3,
+                    active_ips: vec![UserActiveIp {
+                        ip: "203.0.113.10".to_owned(),
+                        connections: 3,
+                    }],
+                },
+                UserInboundPresence {
+                    inbound_tag: Some("in-hy2-cernet".to_owned()),
+                    active_connections: 1,
+                    active_ips: vec![UserActiveIp {
+                        ip: "198.51.100.8".to_owned(),
+                        connections: 1,
+                    }],
+                },
+            ],
+        }];
+
+        let sessions = distribute_user_presence(physical, &owners, &presence);
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions.contains(&AttributedUserSession {
+            proxy_username: "ag_alice".to_owned(),
+            node_id: logical_via,
+            client_ip: "203.0.113.10".to_owned(),
+            connection_count: 5,
+        }));
+        assert!(sessions.contains(&AttributedUserSession {
+            proxy_username: "ag_alice".to_owned(),
+            node_id: logical_direct,
+            client_ip: "198.51.100.8".to_owned(),
+            connection_count: 1,
+        }));
+        assert_eq!(sessions.iter().map(|s| s.connection_count).sum::<u32>(), 6);
+    }
+
+    #[test]
+    fn distribute_user_presence_preserves_legacy_reports_on_physical_node() {
+        let physical = Uuid::new_v4();
+        let presence = vec![UserPresenceReport {
+            proxy_username: "ag_legacy".to_owned(),
+            active_connections: 2,
+            active_ips: vec![UserActiveIp {
+                ip: "192.0.2.10".to_owned(),
+                connections: 2,
+            }],
+            active_inbounds: Vec::new(),
+        }];
+        let sessions = distribute_user_presence(physical, &HashMap::new(), &presence);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].node_id, physical);
+        assert_eq!(sessions[0].client_ip, "192.0.2.10");
+        assert_eq!(sessions[0].connection_count, 2);
     }
 }
