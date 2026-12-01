@@ -29,6 +29,7 @@ export interface NodeSummary {
   name: string
   host: string
   region: string
+  location: string
   status: 'online' | 'offline' | 'degraded'
   tags: string[]
   config_revision: number
@@ -38,11 +39,27 @@ export interface NodeSummary {
   mem_pct: number
   active_connections: number
   active_users: number
+  active_devices: number
   uptime_secs: number
   last_seen_at: string | null
   inbound_count: number
   month_uplink_bytes: number
   month_downlink_bytes: number
+}
+
+export interface NodeSessionRow {
+  user_id: string
+  display_name: string
+  proxy_username: string
+  client_ip: string
+  connection_count: number
+  first_seen_at: string
+  last_seen_at: string
+}
+
+export interface BatchNodesResponse {
+  affected_count: number
+  notified_nodes: number
 }
 
 export interface TlsProfile {
@@ -73,6 +90,7 @@ export interface NodeDetail {
   name: string
   host: string
   region: string
+  location: string
   status: string
   hmac_secret: string
   tags: string[]
@@ -180,6 +198,7 @@ export interface NodeMonthlyTraffic {
   node_id: string
   node_name: string
   region: string
+  location: string
   status: string
   uplink_bytes: number
   downlink_bytes: number
@@ -231,6 +250,7 @@ export interface DataBoardNode {
   node_id: string
   node_name: string
   region: string
+  location: string
   status: string
   total_uplink_bytes: number
   total_downlink_bytes: number
@@ -284,6 +304,7 @@ export interface PortalSummary {
     node_id: string
     node_name: string
     region: string
+    location: string
     status: string
     uplink_bytes: number
     downlink_bytes: number
@@ -294,6 +315,7 @@ export interface PortalSubscriptionLink {
   node_id: string
   node_name: string
   region: string
+  location: string
   inbound_tag: string
   protocol: ProtocolType
   uri: string

@@ -15,6 +15,7 @@ export interface LiveNodeMetric {
   mem_pct: number;
   active_connections: number;
   active_users: number;
+  active_devices: number;
   uptime_secs: number;
 }
 
