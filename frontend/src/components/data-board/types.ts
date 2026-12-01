@@ -43,5 +43,5 @@ export interface ChartRow {
   bucketTs: number
   label: string
   tooltipLabel: string
-  [seriesId: string]: number | string
+  [seriesId: string]: number | string | null
 }

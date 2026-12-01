@@ -355,12 +355,27 @@ export function useDataBoardModel({
     const endMs = Math.floor(Date.parse(data.end_at) / HOUR_MS) * HOUR_MS
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return []
 
+    let maxPointTs = Number.NEGATIVE_INFINITY
+    for (const ts of aggregated.bucketStatsByTs.keys()) {
+      if (ts > maxPointTs) {
+        maxPointTs = ts
+      }
+    }
+
     const nowNextHourMs = Math.ceil(Date.now() / HOUR_MS) * HOUR_MS
-    const effectiveEndMs = Math.max(startMs + HOUR_MS, Math.min(endMs, nowNextHourMs))
+    const lineCutoffMs = Math.min(
+      endMs,
+      Math.max(
+        startMs + HOUR_MS,
+        nowNextHourMs,
+        Number.isFinite(maxPointTs) ? maxPointTs + HOUR_MS : 0,
+      ),
+    )
 
     const runningTotals = new Map<string, number>()
     const rows: ChartRow[] = []
-    for (let ts = startMs; ts < effectiveEndMs; ts += HOUR_MS) {
+    for (let ts = startMs; ts < endMs; ts += HOUR_MS) {
+      const isFuture = ts >= lineCutoffMs
       const perSeries = aggregated.bucketStatsByTs.get(ts)
       const row: ChartRow = {
         bucketTs: ts,
@@ -368,6 +383,10 @@ export function useDataBoardModel({
         tooltipLabel: formatHourTooltipLabel(ts, locale),
       }
       for (const s of chartSeries) {
+        if (isFuture) {
+          row[s.id] = null
+          continue
+        }
         const cell = perSeries?.get(s.id)
         if (measure === 'bandwidth') {
           row[s.id] = cell?.peakBps ?? 0

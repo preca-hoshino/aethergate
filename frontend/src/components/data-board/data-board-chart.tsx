@@ -8,6 +8,19 @@ import type { BucketCellStat, ChartRow, ChartSeriesMeta, MeasureKind } from './t
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
 const BPS_UNITS = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'] as const
 const NICE_INT_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000] as const
+const DAY_HOURS = 24
+
+function buildMonthDayTicks(chartRows: ReadonlyArray<ChartRow>): number[] {
+  const ticks: number[] = []
+  const stepHours = DAY_HOURS * 5
+  for (let i = 0; i < chartRows.length; i += stepHours) {
+    const row = chartRows[i]
+    if (row) {
+      ticks.push(row.bucketTs)
+    }
+  }
+  return ticks
+}
 
 interface YAxisScale {
   ticks: number[]
@@ -112,18 +125,24 @@ function DataBoardTooltip({
     return null
   }
 
+  const numericPayload = payload.filter(
+    (item): item is TooltipEntry & { value: number } => typeof item.value === 'number',
+  )
+  if (numericPayload.length === 0) {
+    return null
+  }
+
   const perSeries = bucketTs !== undefined ? bucketStatsByTs.get(bucketTs) : undefined
-  const activeEntries = [...payload]
-    .filter((item): item is TooltipEntry & { value: number } => typeof item.value === 'number' && item.value > 0)
+  const activeEntries = [...numericPayload]
+    .filter((item) => item.value > 0)
     .sort((a, b) => b.value - a.value)
 
-  const displayItems = activeEntries.length > 0 ? activeEntries.slice(0, 12) : payload.slice(0, 6)
+  const displayItems =
+    activeEntries.length > 0 ? activeEntries.slice(0, 12) : numericPayload.slice(0, 6)
 
   let cumulativeTotalTraffic = 0
-  for (const item of payload) {
-    if (typeof item.value === 'number') {
-      cumulativeTotalTraffic += item.value
-    }
+  for (const item of numericPayload) {
+    cumulativeTotalTraffic += item.value
   }
 
   let hourPeakSum = 0
@@ -205,12 +224,20 @@ export function DataBoardChart({
   seriesMetaMap,
   bucketStatsByTs,
 }: DataBoardChartProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
 
   const yScale = useMemo(
     () => buildYAxisScale(chartRows, chartSeries, measure),
     [chartRows, chartSeries, measure],
   )
+  const dayTicks = useMemo(() => buildMonthDayTicks(chartRows), [chartRows])
+  const formatDayTick = useMemo(() => {
+    const fmt = new Intl.DateTimeFormat(i18n.language, {
+      month: '2-digit',
+      day: '2-digit',
+    })
+    return (ts: number) => fmt.format(new Date(ts))
+  }, [i18n.language])
 
   if (isLoading) {
     return <Skeleton className="h-[400px] w-full rounded-lg lg:h-[540px]" />
@@ -235,15 +262,19 @@ export function DataBoardChart({
   return (
     <div className="h-[400px] w-full lg:h-[540px]">
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={[...chartRows]} margin={{ top: 10, right: 16, left: 8, bottom: 8 }}>
+        <LineChart data={[...chartRows]} margin={{ top: 10, right: 20, left: 8, bottom: 8 }}>
           <CartesianGrid strokeDasharray="3 3" className="stroke-border" vertical={false} />
           <XAxis
-            dataKey="label"
+            dataKey="bucketTs"
+            type="number"
+            domain={['dataMin', 'dataMax']}
+            ticks={dayTicks}
+            tickFormatter={formatDayTick}
+            padding={{ left: 8, right: 8 }}
             stroke="#888888"
             fontSize={12}
             tickLine={false}
             axisLine={false}
-            minTickGap={48}
           />
           <YAxis
             type="number"
