@@ -1,13 +1,28 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Check, ChevronsUpDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { COMMON_REGIONS, isValidRegionCode, normalizeRegionCode } from '@/lib/region'
+import {
+  ALL_REGIONS,
+  getRegionOption,
+  isValidRegionCode,
+  normalizeRegionCode,
+} from '@/lib/region'
+import { cn } from '@/lib/utils'
 import type { NodeSummary } from '@/types/api'
 import { AgentConfigSnippet } from '@/components/agent-config-snippet'
 import { RegionFlag } from '@/components/region-flag'
 import { Button } from '@/components/ui/button'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 import {
   Dialog,
   DialogContent,
@@ -18,6 +33,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 export interface NodeBasicEditable {
@@ -51,6 +67,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
   const [name, setName] = useState('')
   const [host, setHost] = useState('')
   const [region, setRegion] = useState('JP')
+  const [regionOpen, setRegionOpen] = useState(false)
   const [location, setLocation] = useState('')
   const [parentNodeId, setParentNodeId] = useState<string>('physical')
   const [bootstrap, setBootstrap] = useState<BootstrapResult | null>(null)
@@ -58,6 +75,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
   useEffect(() => {
     if (!open) {
       setBootstrap(null)
+      setRegionOpen(false)
       return
     }
     if (node) {
@@ -89,17 +107,18 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
     [allNodes, node],
   )
 
-  const commonRegionMatch = useMemo(() => {
-    const code = normalizeRegionCode(region)
-    return COMMON_REGIONS.some((r) => r.code === code) ? code : undefined
-  }, [region])
+  const normalizedRegion = normalizeRegionCode(region)
+  const selectedRegionOption = useMemo(
+    () => (normalizedRegion ? getRegionOption(normalizedRegion) : undefined),
+    [normalizedRegion],
+  )
 
   const createMutation = useMutation({
     mutationFn: () =>
       api.post<BootstrapResult>('/api/v1/nodes', {
         name: name.trim(),
         host: host.trim(),
-        region: normalizeRegionCode(region),
+        region: normalizedRegion,
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
       }),
@@ -120,7 +139,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
       return api.patch<undefined>(`/api/v1/nodes/${node.id}`, {
         name: name.trim(),
         host: host.trim(),
-        region: normalizeRegionCode(region),
+        region: normalizedRegion,
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
       })
@@ -140,7 +159,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
   })
 
   const isPending = createMutation.isPending || updateMutation.isPending
-  const regionValid = isValidRegionCode(region) && normalizeRegionCode(region) !== 'XX'
+  const regionValid = isValidRegionCode(normalizedRegion) && normalizedRegion !== 'XX'
   const canSubmit = !isPending && Boolean(name.trim()) && Boolean(host.trim()) && regionValid
 
   return (
@@ -183,56 +202,89 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
               />
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>{t('nodes.form.regionCode')}</Label>
-                <div className="flex items-center gap-2">
-                  <div className="flex h-9 w-10 shrink-0 items-center justify-center rounded-md border text-lg">
-                    <RegionFlag region={region} showFallback />
-                  </div>
-                  <Input
-                    maxLength={2}
-                    placeholder={t('nodes.form.regionCodePlaceholder')}
-                    className="w-16 font-mono uppercase"
-                    value={region}
-                    onChange={(e) => {
-                      setRegion(e.target.value.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 2))
-                    }}
-                  />
-                  <Select
-                    value={commonRegionMatch ?? ''}
-                    onValueChange={(val) => {
-                      setRegion(val)
-                    }}
+            <div className="space-y-1.5">
+              <Label>{t('nodes.form.regionCode')}</Label>
+              <Popover modal open={regionOpen} onOpenChange={setRegionOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={regionOpen}
+                    className="w-full justify-between font-normal"
                   >
-                    <SelectTrigger className="min-w-0 flex-1">
-                      <SelectValue placeholder={t('nodes.form.regionPreset')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {COMMON_REGIONS.map((item) => (
-                        <SelectItem key={item.code} value={item.code}>
-                          <span className="inline-flex items-center gap-2">
+                    {regionValid ? (
+                      <span className="flex min-w-0 items-center gap-2">
+                        <RegionFlag region={normalizedRegion} className="text-base" showFallback />
+                        <span className="font-mono text-xs font-medium">{normalizedRegion}</span>
+                        <span className="truncate">
+                          {selectedRegionOption
+                            ? isZh
+                              ? selectedRegionOption.zh
+                              : selectedRegionOption.en
+                            : normalizedRegion}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">{t('nodes.form.regionPlaceholder')}</span>
+                    )}
+                    <ChevronsUpDown className="text-muted-foreground size-4 shrink-0 opacity-50" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="start"
+                  className="w-[var(--radix-popover-trigger-width)] p-0"
+                >
+                  <Command>
+                    <CommandInput placeholder={t('nodes.form.regionSearchPlaceholder')} />
+                    <CommandList
+                      className="max-h-64"
+                      onWheel={(e) => {
+                        e.stopPropagation()
+                      }}
+                    >
+                      <CommandEmpty>{t('nodes.form.regionEmpty')}</CommandEmpty>
+                      <CommandGroup>
+                        {ALL_REGIONS.map((item) => (
+                          <CommandItem
+                            key={item.code}
+                            value={`${item.code} ${item.zh} ${item.en}`}
+                            onSelect={() => {
+                              setRegion(item.code)
+                              setRegionOpen(false)
+                            }}
+                          >
                             <RegionFlag region={item.code} className="text-base" />
-                            <span className="font-mono text-xs">{item.code}</span>
-                            <span>{isZh ? item.zh : item.en}</span>
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+                            <span className="text-muted-foreground w-6 shrink-0 font-mono text-xs">
+                              {item.code}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {isZh ? item.zh : item.en}
+                            </span>
+                            <Check
+                              className={cn(
+                                'size-4 shrink-0',
+                                item.code === normalizedRegion ? 'opacity-100' : 'opacity-0',
+                              )}
+                            />
+                          </CommandItem>
+                        ))}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+            </div>
 
-              <div className="space-y-1.5">
-                <Label>{t('nodes.form.location')}</Label>
-                <Input
-                  placeholder={t('nodes.form.locationPlaceholder')}
-                  value={location}
-                  onChange={(e) => {
-                    setLocation(e.target.value)
-                  }}
-                />
-              </div>
+            <div className="space-y-1.5">
+              <Label>{t('nodes.form.location')}</Label>
+              <Input
+                placeholder={t('nodes.form.locationPlaceholder')}
+                value={location}
+                onChange={(e) => {
+                  setLocation(e.target.value)
+                }}
+              />
             </div>
 
             <div className="space-y-1.5">
