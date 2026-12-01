@@ -16,6 +16,7 @@ use aethergate_protocol::{
     NodeStatusReport, NodeTemplate, NodeUsersSyncResponse, ProtocolType, ReportAckAction,
     ReportCadenceMode, TelemetryBatchRequest, TelemetrySample, TlsProfile, UserActiveIp,
     UserDeltaOpKind, UserInboundPresence, UserPresenceReport, UserSyncMode,
+    decode_scoped_kick_proxy_username,
 };
 
 use crate::clash_client::{ClashClient, ConnectionSnapshot};
@@ -623,6 +624,7 @@ impl AgentRuntime {
                 action,
                 proxy_username,
                 target_ips,
+                target_inbounds,
                 max_connections,
             } => {
                 self.execute_command(
@@ -630,6 +632,7 @@ impl AgentRuntime {
                     &action,
                     proxy_username.as_deref(),
                     &target_ips,
+                    target_inbounds.as_deref(),
                     max_connections,
                 )
                 .await;
@@ -653,12 +656,14 @@ impl AgentRuntime {
                     command_id,
                     proxy_username,
                     target_ips,
+                    target_inbounds,
                 } => {
                     self.execute_command(
                         command_id,
                         "kick_user",
                         Some(&proxy_username),
                         &target_ips,
+                        target_inbounds.as_deref(),
                         None,
                     )
                     .await;
@@ -673,12 +678,13 @@ impl AgentRuntime {
                         "trim_user_connections",
                         Some(&proxy_username),
                         &[],
+                        None,
                         Some(max_connections),
                     )
                     .await;
                 }
                 ReportAckAction::ReloadSingbox { command_id } => {
-                    self.execute_command(command_id, "reload_singbox", None, &[], None)
+                    self.execute_command(command_id, "reload_singbox", None, &[], None, None)
                         .await;
                 }
             }
@@ -715,17 +721,23 @@ impl AgentRuntime {
         action: &str,
         proxy_username: Option<&str>,
         target_ips: &[String],
+        target_inbounds: Option<&[String]>,
         max_connections: Option<u32>,
     ) {
         let res = match action {
             "kick_user" => {
                 if let Some(username) = proxy_username {
-                    let res = if target_ips.is_empty() {
-                        self.clash_client.kick_user(username).await
+                    if let Some((resolved_username, resolved_inbounds)) =
+                        resolve_kick_execution_target(username, target_inbounds)
+                    {
+                        let res = self
+                            .clash_client
+                            .kick_user_scoped(resolved_username, target_ips, resolved_inbounds)
+                            .await;
+                        res.map(|n| format!("closed {n} connections"))
                     } else {
-                        self.clash_client.kick_user_ips(username, target_ips).await
-                    };
-                    res.map(|n| format!("closed {n} connections"))
+                        Ok("skipped scoped kick without target_inbounds".to_owned())
+                    }
                 } else {
                     Ok("no username provided".to_owned())
                 }
@@ -776,6 +788,18 @@ async fn shutdown_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Resolves a kick command's target username and inbound scope, refusing scoped markers without inbounds.
+fn resolve_kick_execution_target<'a>(
+    proxy_username: &'a str,
+    target_inbounds: Option<&'a [String]>,
+) -> Option<(&'a str, Option<&'a [String]>)> {
+    if let Some(real_username) = decode_scoped_kick_proxy_username(proxy_username) {
+        let inbounds = target_inbounds?;
+        return Some((real_username, Some(inbounds)));
+    }
+    Some((proxy_username, target_inbounds))
 }
 
 #[cfg(test)]
@@ -877,5 +901,25 @@ mod tests {
         assert_eq!(rev, 5);
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].proxy_username, "ag_u2");
+    }
+
+    #[test]
+    fn resolve_kick_execution_target_decodes_marker_and_guards_missing_inbounds() {
+        let inbounds = vec!["in-hy2-relay".to_owned()];
+        assert_eq!(
+            resolve_kick_execution_target(
+                "__aethergate_scoped_kick_v1__:ag_alice",
+                Some(&inbounds)
+            ),
+            Some(("ag_alice", Some(inbounds.as_slice())))
+        );
+        assert_eq!(
+            resolve_kick_execution_target("__aethergate_scoped_kick_v1__:ag_alice", None),
+            None
+        );
+        assert_eq!(
+            resolve_kick_execution_target("ag_alice", None),
+            Some(("ag_alice", None))
+        );
     }
 }

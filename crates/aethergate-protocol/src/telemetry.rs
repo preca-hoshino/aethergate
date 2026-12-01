@@ -146,6 +146,27 @@ pub struct TelemetryBatchRequest {
     pub inbound_slices: Vec<InboundTelemetrySlice>,
 }
 
+/// Marker used to encode inbound-scoped kicks without old Agents mistaking them for global kicks.
+pub const SCOPED_KICK_PROXY_USERNAME_PREFIX: &str = "__aethergate_scoped_kick_v1__:";
+
+/// Encodes a username for a scoped kick so older Agents safely treat it as an unknown username.
+#[must_use]
+pub fn encode_scoped_kick_proxy_username(proxy_username: &str) -> String {
+    if proxy_username.starts_with(SCOPED_KICK_PROXY_USERNAME_PREFIX) {
+        proxy_username.to_owned()
+    } else {
+        format!("{SCOPED_KICK_PROXY_USERNAME_PREFIX}{proxy_username}")
+    }
+}
+
+/// Decodes a scoped-kick username marker, returning the real proxy username when present.
+#[must_use]
+pub fn decode_scoped_kick_proxy_username(encoded: &str) -> Option<&str> {
+    encoded
+        .strip_prefix(SCOPED_KICK_PROXY_USERNAME_PREFIX)
+        .filter(|username| !username.is_empty())
+}
+
 /// Control-plane action piggybacked on `200 OK` report acknowledgements when work is pending.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -165,15 +186,18 @@ pub enum ReportAckAction {
         /// Latest server user revision.
         target_revision: i64,
     },
-    /// Immediately kick a user's active connections (all or filtered by source IPs) via local Clash API.
+    /// Immediately kick a user's active connections via local Clash API (optionally scoped by IP/inbound).
     KickUser {
         /// Command identifier to ack on `/commands/{id}/ack`.
         command_id: Uuid,
-        /// Immutable proxy username to disconnect.
+        /// Immutable proxy username (or scoped marker-encoded username) to disconnect.
         proxy_username: String,
-        /// Optional source IPs to disconnect; empty disconnects all user connections.
+        /// Optional source IPs to disconnect; empty disconnects all matching user connections.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         target_ips: Vec<String>,
+        /// Optional inbound tags to restrict this kick to; `None` targets all local inbounds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_inbounds: Option<Vec<String>>,
     },
     /// Trim excess active connections for a user down to `max_connections` via local Clash API.
     TrimUserConnections {
@@ -295,8 +319,9 @@ mod tests {
             actions: vec![
                 ReportAckAction::KickUser {
                     command_id: Uuid::new_v4(),
-                    proxy_username: "ag_u01".to_owned(),
+                    proxy_username: encode_scoped_kick_proxy_username("ag_u01"),
                     target_ips: vec!["203.0.113.10".to_owned()],
+                    target_inbounds: Some(vec!["in-relay".to_owned()]),
                 },
                 ReportAckAction::TrimUserConnections {
                     command_id: Uuid::new_v4(),
@@ -311,5 +336,20 @@ mod tests {
             let decoded_ack: Result<ReportAckResponse, _> = serde_json::from_str(&encoded_ack);
             assert_eq!(decoded_ack.ok(), Some(ack));
         }
+    }
+
+    #[test]
+    fn scoped_kick_username_marker_roundtrips_safely() {
+        let encoded = encode_scoped_kick_proxy_username("ag_alice");
+        assert_eq!(
+            decode_scoped_kick_proxy_username(&encoded),
+            Some("ag_alice")
+        );
+        assert_eq!(encode_scoped_kick_proxy_username(&encoded), encoded);
+        assert_eq!(decode_scoped_kick_proxy_username("ag_alice"), None);
+        assert_eq!(
+            decode_scoped_kick_proxy_username(SCOPED_KICK_PROXY_USERNAME_PREFIX),
+            None
+        );
     }
 }

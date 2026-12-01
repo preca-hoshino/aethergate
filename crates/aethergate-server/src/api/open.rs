@@ -23,7 +23,8 @@ use aethergate_protocol::{
     NodeInboundSpec, NodeSseEvent, NodeStatusReport, NodeTemplate, NodeUsersSyncResponse,
     OutboundSpec, ReportAckAction, ReportAckResponse, ReportCadenceMode, TelemetryBatchRequest,
     TlsProfile, UserActiveIp, UserDeltaEntry, UserDeltaOpKind, UserPresenceReport, UserSyncMode,
-    VerifyRequestParams, compile_singbox_config, compute_deterministic_etag, verify_request,
+    VerifyRequestParams, compile_singbox_config, compute_deterministic_etag,
+    encode_scoped_kick_proxy_username, verify_request,
 };
 
 use crate::crypto::decrypt_secret;
@@ -569,6 +570,40 @@ struct PendingCommandRow {
     payload: Value,
 }
 
+/// Converts a persisted `kick_user` command payload into a wire [`ReportAckAction`].
+fn build_kick_user_ack_action(command_id: Uuid, payload: &Value) -> Option<ReportAckAction> {
+    let username = payload.get("proxy_username").and_then(Value::as_str)?;
+    let target_ips: Vec<String> = payload
+        .get("target_ips")
+        .and_then(Value::as_array)
+        .map_or_default(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let target_inbounds: Option<Vec<String>> = payload
+        .get("target_inbounds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let proxy_username = if target_inbounds.is_some() {
+        encode_scoped_kick_proxy_username(username)
+    } else {
+        username.to_owned()
+    };
+    Some(ReportAckAction::KickUser {
+        command_id,
+        proxy_username,
+        target_ips,
+        target_inbounds,
+    })
+}
+
 /// Collects pending actions for a node to piggyback on `200 OK` report responses.
 async fn collect_pending_actions(
     state: &AppState,
@@ -606,22 +641,8 @@ async fn collect_pending_actions(
     for cmd in cmds {
         match cmd.action.as_str() {
             "kick_user" => {
-                if let Some(username) = cmd.payload.get("proxy_username").and_then(Value::as_str) {
-                    let target_ips: Vec<String> = cmd
-                        .payload
-                        .get("target_ips")
-                        .and_then(Value::as_array)
-                        .map_or_default(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        });
-                    actions.push(ReportAckAction::KickUser {
-                        command_id: cmd.id,
-                        proxy_username: username.to_owned(),
-                        target_ips,
-                    });
+                if let Some(action) = build_kick_user_ack_action(cmd.id, &cmd.payload) {
+                    actions.push(action);
                 }
             }
             "trim_user_connections" => {
@@ -744,6 +765,7 @@ async fn dispatch_limit_command(
             action: action.to_owned(),
             proxy_username: Some(proxy_username.to_owned()),
             target_ips,
+            target_inbounds: None,
             max_connections,
         },
     );
@@ -1547,5 +1569,44 @@ mod tests {
         assert_eq!(sessions[0].node_id, physical);
         assert_eq!(sessions[0].client_ip, "192.0.2.10");
         assert_eq!(sessions[0].connection_count, 2);
+    }
+
+    #[test]
+    fn build_kick_user_ack_action_encodes_scoped_username_only_when_inbounds_present() {
+        let cmd_id = Uuid::new_v4();
+        let scoped = build_kick_user_ack_action(
+            cmd_id,
+            &json!({
+                "proxy_username": "ag_alice",
+                "target_ips": ["203.0.113.10"],
+                "target_inbounds": ["in-hy2-relay"]
+            }),
+        );
+        assert_eq!(
+            scoped,
+            Some(ReportAckAction::KickUser {
+                command_id: cmd_id,
+                proxy_username: encode_scoped_kick_proxy_username("ag_alice"),
+                target_ips: vec!["203.0.113.10".to_owned()],
+                target_inbounds: Some(vec!["in-hy2-relay".to_owned()]),
+            })
+        );
+
+        let unrestricted = build_kick_user_ack_action(
+            cmd_id,
+            &json!({
+                "proxy_username": "ag_alice",
+                "target_ips": ["203.0.113.10"]
+            }),
+        );
+        assert_eq!(
+            unrestricted,
+            Some(ReportAckAction::KickUser {
+                command_id: cmd_id,
+                proxy_username: "ag_alice".to_owned(),
+                target_ips: vec!["203.0.113.10".to_owned()],
+                target_inbounds: None,
+            })
+        );
     }
 }

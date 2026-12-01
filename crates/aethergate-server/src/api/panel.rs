@@ -2,6 +2,7 @@
 //! 3D monthly traffic analytics, audit logs, and user self-service portal.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -12,7 +13,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use aethergate_protocol::{
-    NodeInboundSpec, NodeSseEvent, ProtocolType, TlsProfile, TransportLayer, validate_inbound_ports,
+    NodeInboundSpec, NodeSseEvent, ProtocolType, TlsProfile, TransportLayer,
+    encode_scoped_kick_proxy_username, validate_inbound_ports,
 };
 
 use crate::auth::{AdminUser, AuthenticatedUser};
@@ -112,6 +114,124 @@ async fn resolve_physical_node_ids(state: &AppState, node_ids: &[Uuid]) -> AppRe
         }
     }
     Ok(out)
+}
+
+/// Configured inbound belonging to a requested logical node or physical host's full subtree.
+#[derive(Debug, sqlx::FromRow)]
+struct KickInboundRow {
+    /// Database node owning the inbound.
+    node_id: Uuid,
+    /// Parent physical Agent, if this is a logical child.
+    parent_node_id: Option<Uuid>,
+    /// Inbound identifier configured on sing-box.
+    tag: String,
+}
+
+/// Groups enabled inbound tags by their physical Agent, preserving logical-node boundaries.
+async fn load_kick_targets(
+    state: &AppState,
+    requested_node_ids: &[Uuid],
+    include_physical_children: bool,
+) -> AppResult<HashMap<Uuid, Vec<String>>> {
+    if requested_node_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query_as::<_, KickInboundRow>(
+        r"
+        SELECT n.id AS node_id, n.parent_node_id, ni.tag
+        FROM nodes n
+        JOIN node_inbounds ni ON ni.node_id = n.id AND ni.enabled = TRUE
+        WHERE n.id = ANY($1)
+           OR ($2 AND n.parent_node_id IN (
+                SELECT id FROM nodes WHERE id = ANY($1) AND parent_node_id IS NULL
+           ))
+        ORDER BY COALESCE(n.parent_node_id, n.id), n.id, ni.tag
+        ",
+    )
+    .bind(requested_node_ids)
+    .bind(include_physical_children)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut targets: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for row in rows {
+        let physical_id = row.parent_node_id.unwrap_or(row.node_id);
+        let tags = targets.entry(physical_id).or_default();
+        if !tags.contains(&row.tag) {
+            tags.push(row.tag);
+        }
+    }
+    Ok(targets)
+}
+
+/// Resolves selected node IDs to the exact session rows covered by their kick scope.
+async fn load_kick_session_node_ids(
+    state: &AppState,
+    requested_node_ids: &[Uuid],
+    include_physical_children: bool,
+) -> AppResult<Vec<Uuid>> {
+    if requested_node_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        r"
+        SELECT id FROM nodes
+        WHERE id = ANY($1)
+           OR ($2 AND parent_node_id IN (
+                SELECT id FROM nodes WHERE id = ANY($1) AND parent_node_id IS NULL
+           ))
+        ORDER BY id
+        ",
+    )
+    .bind(requested_node_ids)
+    .bind(include_physical_children)
+    .fetch_all(&state.db)
+    .await?)
+}
+
+/// Dispatches user kicks only to the inbounds represented by the selected node scopes.
+async fn dispatch_scoped_user_kick(
+    state: &AppState,
+    proxy_username: &str,
+    requested_node_ids: &[Uuid],
+    target_ips: &[String],
+    include_physical_children: bool,
+) -> AppResult<usize> {
+    let targets = load_kick_targets(state, requested_node_ids, include_physical_children).await?;
+    let mut dispatched = 0_usize;
+    for (physical_id, inbound_tags) in targets {
+        if inbound_tags.is_empty() {
+            continue;
+        }
+        let command_id = Uuid::new_v4();
+        let payload = json!({
+            "proxy_username": proxy_username,
+            "target_ips": target_ips,
+            "target_inbounds": inbound_tags,
+        });
+        sqlx::query(
+            "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
+        )
+        .bind(command_id)
+        .bind(physical_id)
+        .bind(payload)
+        .execute(&state.db)
+        .await?;
+
+        state.push_node_event(
+            physical_id,
+            NodeSseEvent::CommandIssued {
+                command_id,
+                action: "kick_user".to_owned(),
+                proxy_username: Some(encode_scoped_kick_proxy_username(proxy_username)),
+                target_ips: target_ips.to_vec(),
+                target_inbounds: Some(inbound_tags),
+                max_connections: None,
+            },
+        );
+        dispatched = dispatched.saturating_add(1);
+    }
+    Ok(dispatched)
 }
 
 /// Records an incremental user delta (`upsert` or `revoke`) on a set of nodes and pushes SSE.
@@ -923,6 +1043,36 @@ pub async fn issue_node_command(
     Json(req): Json<IssueNodeCommandRequest>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let target_id = resolve_physical_node_id(&state, node_id).await?;
+    if req.action == "kick_user" {
+        let username = req
+            .proxy_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                AppError::BadRequest("proxy_username is required for kick_user".to_owned())
+            })?;
+        let dispatched_nodes =
+            dispatch_scoped_user_kick(&state, username, &[node_id], &[], true).await?;
+        record_audit_log(
+            &state,
+            admin.id,
+            "node.command.issue",
+            "node",
+            Some(&node_id.to_string()),
+            json!({ "action": req.action, "requested_node_id": node_id, "dispatched_nodes": dispatched_nodes }),
+        )
+        .await?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({ "dispatched_nodes": dispatched_nodes })),
+        ));
+    }
+    if req.action != "reload_singbox" {
+        return Err(AppError::BadRequest(
+            "action must be 'reload_singbox' or 'kick_user'".to_owned(),
+        ));
+    }
     let command_id = Uuid::new_v4();
     let payload = json!({ "proxy_username": req.proxy_username });
 
@@ -941,6 +1091,7 @@ pub async fn issue_node_command(
             action: req.action.clone(),
             proxy_username: req.proxy_username.clone(),
             target_ips: Vec::new(),
+            target_inbounds: None,
             max_connections: None,
         },
     );
@@ -1882,10 +2033,100 @@ pub async fn reset_user_sub_token(
     Ok(Json(json!({ "sub_token": new_token })))
 }
 
+/// Resolves an optional kick node while preserving logical-node boundaries.
+async fn resolve_kick_node_scope(
+    state: &AppState,
+    user_id: Uuid,
+    requested_node_id: Option<Uuid>,
+) -> AppResult<(Vec<Uuid>, bool)> {
+    if let Some(target_id) = requested_node_id {
+        let (parent_id, is_physical): (Option<Uuid>, bool) = sqlx::query_as(
+            "SELECT parent_node_id, parent_node_id IS NULL FROM nodes WHERE id = $1",
+        )
+        .bind(target_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("node not found".to_owned()))?;
+
+        if let Some(parent_id) = parent_id {
+            let requested_grants = [target_id, parent_id];
+            let granted: bool = sqlx::query_scalar(
+                r"
+                SELECT EXISTS (
+                    SELECT 1 FROM user_node_grants WHERE user_id = $1 AND node_id = ANY($2)
+                    UNION ALL
+                    SELECT 1 FROM user_node_group_grants ungg
+                    JOIN node_group_members ngm ON ngm.group_id = ungg.group_id
+                    WHERE ungg.user_id = $1 AND ngm.node_id = ANY($2)
+                )
+                ",
+            )
+            .bind(user_id)
+            .bind(&requested_grants[..])
+            .fetch_one(&state.db)
+            .await?;
+            if !granted {
+                return Err(AppError::Forbidden(
+                    "user is not granted access to this node".to_owned(),
+                ));
+            }
+        }
+        return Ok((vec![target_id], is_physical));
+    }
+
+    Ok((list_user_granted_node_ids(state, user_id).await?, true))
+}
+
+/// Removes the kicked user's live-session rows only within the selected node and IP scope.
+async fn clear_kicked_user_sessions(
+    state: &AppState,
+    user_id: Uuid,
+    node_ids: &[Uuid],
+    target_ips: &[String],
+) -> AppResult<()> {
+    if node_ids.is_empty() {
+        return Ok(());
+    }
+    if target_ips.is_empty() {
+        sqlx::query("DELETE FROM user_node_sessions WHERE user_id = $1 AND node_id = ANY($2)")
+            .bind(user_id)
+            .bind(node_ids)
+            .execute(&state.db)
+            .await?;
+    } else {
+        sqlx::query(
+            "DELETE FROM user_node_sessions WHERE user_id = $1 AND node_id = ANY($2) AND client_ip = ANY($3)",
+        )
+        .bind(user_id)
+        .bind(node_ids)
+        .bind(target_ips)
+        .execute(&state.db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Strictly normalizes an administrative client IP filter, rejecting hostnames and malformed values.
+fn normalize_kick_client_ip(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let without_zone = unbracketed.split('%').next().unwrap_or(unbracketed);
+    let ip = without_zone.parse::<IpAddr>().ok()?;
+    Some(match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map_or_else(|| v6.to_string(), |v4| v4.to_string()),
+    })
+}
+
 /// Optional filter payload for `POST /api/v1/users/{id}/kick`.
 #[derive(Debug, Default, Deserialize)]
 pub struct KickUserRequest {
-    /// Optional physical node UUID to target.
+    /// Optional logical or physical node UUID to target.
     pub node_id: Option<Uuid>,
     /// Optional client source IP to disconnect.
     pub client_ip: Option<String>,
@@ -1970,64 +2211,28 @@ pub async fn kick_user_connections(
             .await?
             .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
 
-    let node_ids = if let Some(target_nid) = req.node_id {
-        vec![resolve_physical_node_id(&state, target_nid).await?]
-    } else {
-        let granted_ids = list_user_granted_node_ids(&state, user_id).await?;
-        resolve_physical_node_ids(&state, &granted_ids).await?
+    let (requested_nodes, include_physical_children) =
+        resolve_kick_node_scope(&state, user_id, req.node_id).await?;
+    let session_node_ids =
+        load_kick_session_node_ids(&state, &requested_nodes, include_physical_children).await?;
+
+    let target_ips: Vec<String> = match req.client_ip.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => vec![normalize_kick_client_ip(raw).ok_or_else(|| {
+            AppError::BadRequest("client_ip must be a valid IP address".to_owned())
+        })?],
+        _ => Vec::new(),
     };
 
-    let target_ips: Vec<String> = req
-        .client_ip
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_default(|s| vec![s.to_owned()]);
+    let dispatched_nodes = dispatch_scoped_user_kick(
+        &state,
+        &proxy_username,
+        &requested_nodes,
+        &target_ips,
+        include_physical_children,
+    )
+    .await?;
 
-    for &nid in &node_ids {
-        let cmd_id = Uuid::new_v4();
-        let payload = if target_ips.is_empty() {
-            json!({ "proxy_username": proxy_username })
-        } else {
-            json!({ "proxy_username": proxy_username, "target_ips": target_ips })
-        };
-        sqlx::query(
-            "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
-        )
-        .bind(cmd_id)
-        .bind(nid)
-        .bind(payload)
-        .execute(&state.db)
-        .await?;
-
-        state.push_node_event(
-            nid,
-            NodeSseEvent::CommandIssued {
-                command_id: cmd_id,
-                action: "kick_user".to_owned(),
-                proxy_username: Some(proxy_username.clone()),
-                target_ips: target_ips.clone(),
-                max_connections: None,
-            },
-        );
-    }
-
-    if !target_ips.is_empty() {
-        sqlx::query(
-            "DELETE FROM user_node_sessions WHERE user_id = $1 AND node_id = ANY($2) AND client_ip = ANY($3)",
-        )
-        .bind(user_id)
-        .bind(&node_ids)
-        .bind(&target_ips)
-        .execute(&state.db)
-        .await?;
-    } else if !node_ids.is_empty() {
-        sqlx::query("DELETE FROM user_node_sessions WHERE user_id = $1 AND node_id = ANY($2)")
-            .bind(user_id)
-            .bind(&node_ids)
-            .execute(&state.db)
-            .await?;
-    }
+    clear_kicked_user_sessions(&state, user_id, &session_node_ids, &target_ips).await?;
 
     record_audit_log(
         &state,
@@ -2035,11 +2240,15 @@ pub async fn kick_user_connections(
         "user.kick",
         "user",
         Some(&user_id.to_string()),
-        json!({ "node_count": node_ids.len(), "target_ips": target_ips }),
+        json!({
+            "requested_node_ids": requested_nodes,
+            "dispatched_nodes": dispatched_nodes,
+            "target_ips": target_ips
+        }),
     )
     .await?;
 
-    Ok(Json(json!({ "dispatched_nodes": node_ids.len() })))
+    Ok(Json(json!({ "dispatched_nodes": dispatched_nodes })))
 }
 
 /// `DELETE /api/v1/users/{id}` - soft-deletes a user account, revokes node access, and preserves traffic history.
@@ -2062,7 +2271,6 @@ pub async fn delete_user(
             .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
 
     let granted_nodes = list_user_granted_node_ids(&state, user_id).await?;
-    let physical_nodes = resolve_physical_node_ids(&state, &granted_nodes).await?;
 
     let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
@@ -2100,29 +2308,7 @@ pub async fn delete_user(
     tx.commit().await?;
 
     emit_user_deltas(&state, &granted_nodes, "revoke", user_id, &proxy_username).await?;
-
-    for &nid in &physical_nodes {
-        let cmd_id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
-        )
-        .bind(cmd_id)
-        .bind(nid)
-        .bind(json!({ "proxy_username": proxy_username }))
-        .execute(&state.db)
-        .await?;
-
-        state.push_node_event(
-            nid,
-            NodeSseEvent::CommandIssued {
-                command_id: cmd_id,
-                action: "kick_user".to_owned(),
-                proxy_username: Some(proxy_username.clone()),
-                target_ips: Vec::new(),
-                max_connections: None,
-            },
-        );
-    }
+    dispatch_scoped_user_kick(&state, &proxy_username, &granted_nodes, &[], true).await?;
 
     record_audit_log(
         &state,
@@ -2274,29 +2460,7 @@ async fn kick_bulk_users(
     user_grants: &[(Uuid, String, Vec<Uuid>)],
 ) -> AppResult<()> {
     for (_, proxy_username, granted_nodes) in user_grants {
-        let physical_nodes = resolve_physical_node_ids(state, granted_nodes).await?;
-        for nid in physical_nodes {
-            let cmd_id = Uuid::new_v4();
-            sqlx::query(
-                "INSERT INTO node_commands (id, node_id, action, payload) VALUES ($1, $2, 'kick_user', $3)",
-            )
-            .bind(cmd_id)
-            .bind(nid)
-            .bind(json!({ "proxy_username": proxy_username }))
-            .execute(&state.db)
-            .await?;
-
-            state.push_node_event(
-                nid,
-                NodeSseEvent::CommandIssued {
-                    command_id: cmd_id,
-                    action: "kick_user".to_owned(),
-                    proxy_username: Some(proxy_username.clone()),
-                    target_ips: Vec::new(),
-                    max_connections: None,
-                },
-            );
-        }
+        dispatch_scoped_user_kick(state, proxy_username, granted_nodes, &[], true).await?;
     }
     Ok(())
 }
@@ -3215,4 +3379,27 @@ pub async fn get_system_about(AuthenticatedUser(_user): AuthenticatedUser) -> Js
         license: env!("CARGO_PKG_LICENSE"),
         repository_url: env!("CARGO_PKG_REPOSITORY"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_kick_client_ip_accepts_valid_ips_and_rejects_hostnames() {
+        assert_eq!(
+            normalize_kick_client_ip(" 203.0.113.10 "),
+            Some("203.0.113.10".to_owned())
+        );
+        assert_eq!(
+            normalize_kick_client_ip("[::ffff:198.51.100.7]"),
+            Some("198.51.100.7".to_owned())
+        );
+        assert_eq!(
+            normalize_kick_client_ip("fe80::1%eth0"),
+            Some("fe80::1".to_owned())
+        );
+        assert_eq!(normalize_kick_client_ip("example.com"), None);
+        assert_eq!(normalize_kick_client_ip(""), None);
+    }
 }

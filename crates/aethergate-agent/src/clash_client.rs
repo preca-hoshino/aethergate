@@ -116,6 +116,34 @@ fn extract_inbound_tag(meta: &ClashConnectionMetadata) -> Option<&str> {
     None
 }
 
+/// Returns whether a Clash connection matches all requested kick filters.
+fn matches_kick_target(
+    metadata: &ClashConnectionMetadata,
+    proxy_username: &str,
+    target_ips: &HashSet<String>,
+    filter_ips: bool,
+    target_inbounds: Option<&HashSet<&str>>,
+) -> bool {
+    if metadata.user.as_deref() != Some(proxy_username) {
+        return false;
+    }
+    if filter_ips
+        && !metadata
+            .source_ip
+            .as_deref()
+            .and_then(normalize_client_ip)
+            .is_some_and(|ip| target_ips.contains(&ip))
+    {
+        return false;
+    }
+    if let Some(inbounds) = target_inbounds
+        && !extract_inbound_tag(metadata).is_some_and(|tag| inbounds.contains(tag))
+    {
+        return false;
+    }
+    true
+}
+
 /// Parses a Clash `/connections` response into [`ConnectionSnapshot`].
 fn aggregate_connections(resp: ClashConnectionsResponse) -> ConnectionSnapshot {
     let total = u32::try_from(resp.connections.len()).unwrap_or(u32::MAX);
@@ -214,7 +242,11 @@ impl ClashClient {
         if !self.secret.is_empty() {
             del_req = del_req.bearer_auth(&self.secret);
         }
-        del_req.send().await.is_ok()
+        del_req
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .is_ok()
     }
 
     /// Counts total active connections, per-user connections, per-user IPs, and per-inbound connections.
@@ -226,44 +258,43 @@ impl ClashClient {
         Ok(aggregate_connections(resp))
     }
 
-    /// Terminates all active connections belonging to `proxy_username`.
+    /// Terminates active connections for a user, optionally restricted by source IP and inbound.
+    ///
+    /// `target_inbounds == None` targets all local inbounds; `Some([])` safely targets none.
+    /// Non-empty IP filters that cannot be normalized also target none, never all connections.
     ///
     /// # Errors
     /// Returns an error if listing connections fails.
-    pub async fn kick_user(&self, proxy_username: &str) -> Result<u32> {
-        self.kick_user_ips(proxy_username, &[]).await
-    }
-
-    /// Terminates active connections belonging to `proxy_username`, optionally restricted to `target_ips`.
-    ///
-    /// When `target_ips` is empty, all connections for `proxy_username` are closed.
-    ///
-    /// # Errors
-    /// Returns an error if listing connections fails.
-    pub async fn kick_user_ips(&self, proxy_username: &str, target_ips: &[String]) -> Result<u32> {
-        let resp = self.fetch_connections().await?;
+    pub async fn kick_user_scoped(
+        &self,
+        proxy_username: &str,
+        target_ips: &[String],
+        target_inbounds: Option<&[String]>,
+    ) -> Result<u32> {
         let filter_ips: HashSet<String> = target_ips
             .iter()
             .filter_map(|ip| normalize_client_ip(ip))
             .collect();
+        if (!target_ips.is_empty() && filter_ips.is_empty())
+            || target_inbounds.is_some_and(<[String]>::is_empty)
+        {
+            return Ok(0);
+        }
+
+        let filter_inbounds: Option<HashSet<&str>> =
+            target_inbounds.map(|tags| tags.iter().map(String::as_str).collect());
+        let resp = self.fetch_connections().await?;
 
         let mut closed = 0_u32;
         for conn in resp.connections {
-            if conn.metadata.user.as_deref() != Some(proxy_username) {
+            if !matches_kick_target(
+                &conn.metadata,
+                proxy_username,
+                &filter_ips,
+                !target_ips.is_empty(),
+                filter_inbounds.as_ref(),
+            ) {
                 continue;
-            }
-            if !filter_ips.is_empty() {
-                let conn_ip = conn
-                    .metadata
-                    .source_ip
-                    .as_deref()
-                    .and_then(normalize_client_ip);
-                let Some(ip) = conn_ip else {
-                    continue;
-                };
-                if !filter_ips.contains(&ip) {
-                    continue;
-                }
             }
             if self.close_connection(&conn.id).await {
                 closed = closed.saturating_add(1);
@@ -377,6 +408,52 @@ mod tests {
                 Some(&1)
             );
         }
+    }
+
+    #[test]
+    fn kick_target_requires_matching_user_ip_and_inbound() {
+        let raw = r#"{
+            "user": "ag_alice",
+            "sourceIP": "::ffff:203.0.113.10",
+            "type": "hysteria2/in-hy2-relay"
+        }"#;
+        let metadata: Result<ClashConnectionMetadata, _> = serde_json::from_str(raw);
+        assert!(metadata.is_ok());
+        let Ok(metadata) = metadata else {
+            return;
+        };
+
+        let target_ips = HashSet::from(["203.0.113.10".to_owned()]);
+        let relay_inbounds = HashSet::from(["in-hy2-relay"]);
+        let direct_inbounds = HashSet::from(["in-hy2-direct"]);
+        assert!(matches_kick_target(
+            &metadata,
+            "ag_alice",
+            &target_ips,
+            true,
+            Some(&relay_inbounds),
+        ));
+        assert!(!matches_kick_target(
+            &metadata,
+            "ag_alice",
+            &target_ips,
+            true,
+            Some(&direct_inbounds),
+        ));
+        assert!(!matches_kick_target(
+            &metadata,
+            "ag_bob",
+            &target_ips,
+            true,
+            Some(&relay_inbounds),
+        ));
+        assert!(!matches_kick_target(
+            &metadata,
+            "ag_alice",
+            &HashSet::new(),
+            true,
+            Some(&relay_inbounds),
+        ));
     }
 
     #[test]

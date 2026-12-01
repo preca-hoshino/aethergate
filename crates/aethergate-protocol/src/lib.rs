@@ -28,7 +28,9 @@ pub use protocol::{
 pub use sse::NodeSseEvent;
 pub use telemetry::{
     InboundTelemetrySlice, NodeStatusReport, ReportAckAction, ReportAckResponse, ReportCadenceMode,
-    TelemetryBatchRequest, TelemetrySample, UserActiveIp, UserInboundPresence, UserPresenceReport,
+    SCOPED_KICK_PROXY_USERNAME_PREFIX, TelemetryBatchRequest, TelemetrySample, UserActiveIp,
+    UserInboundPresence, UserPresenceReport, decode_scoped_kick_proxy_username,
+    encode_scoped_kick_proxy_username,
 };
 
 /// Returns the shared Open API / protocol contract version.
