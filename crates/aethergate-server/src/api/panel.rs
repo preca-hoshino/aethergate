@@ -3021,6 +3021,10 @@ pub struct DataBoardUserDto {
     pub user_id: Uuid,
     /// Display name.
     pub display_name: String,
+    /// Optional OIDC email address.
+    pub email: Option<String>,
+    /// Optional OIDC avatar URL.
+    pub avatar_url: Option<String>,
     /// Immutable proxy username.
     pub proxy_username: String,
     /// Whether this user has been soft-deleted.
@@ -3114,6 +3118,8 @@ async fn load_admin_data_board(
         SELECT
             u.id AS user_id,
             u.display_name,
+            u.email,
+            u.avatar_url,
             u.proxy_username,
             (u.deleted_at IS NOT NULL) AS is_deleted,
             COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
@@ -3197,6 +3203,8 @@ async fn load_self_data_board(
         SELECT
             u.id AS user_id,
             u.display_name,
+            u.email,
+            u.avatar_url,
             u.proxy_username,
             (u.deleted_at IS NOT NULL) AS is_deleted,
             COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
