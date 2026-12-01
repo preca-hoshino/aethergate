@@ -21,25 +21,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 50
 
       - name: Prepare deployment payload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
+          WORKFLOW_COMMIT: ${{ github.event.workflow_run.head_sha || '' }}
+          WORKFLOW_RUN_NUMBER: ${{ github.event.workflow_run.run_number || '' }}
         run: |
           mkdir -p deploy_pkg/examples
           if [ -n "${INPUT_TAG}" ]; then
             TAG="${INPUT_TAG}"
+          elif [ -n "${WORKFLOW_COMMIT}" ] && [ -n "${WORKFLOW_RUN_NUMBER}" ]; then
+            SHORT_SHA="${WORKFLOW_COMMIT:0:6}"
+            SUFFIX="-b${WORKFLOW_RUN_NUMBER}-${SHORT_SHA}"
+            RELEASES=$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName)
+            TAG=$(printf '%s' "${RELEASES}" | jq -r --arg suffix "${SUFFIX}" '[.[] | select(.tagName | endswith($suffix))][0].tagName // empty')
+            if [ -z "${TAG}" ]; then
+              echo "No release tag found for successful CI run ${WORKFLOW_RUN_NUMBER} (${WORKFLOW_COMMIT})." >&2
+              exit 1
+            fi
           else
             TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+            if [ -z "${TAG}" ] || [ "${TAG}" = "null" ]; then
+              echo "No GitHub Release found; cannot resolve a deployable commit." >&2
+              exit 1
+            fi
           fi
-          if [ -z "${TAG}" ] || [ "${TAG}" = "null" ]; then
-            echo "No release found via CLI; defaulting to latest"
-            TAG="latest"
+
+          git fetch --force --tags --depth=50 origin
+          TAG_COMMIT=$(git rev-parse --verify "${TAG}^{commit}")
+          if [ -n "${WORKFLOW_COMMIT}" ] && [ "${TAG_COMMIT}" != "${WORKFLOW_COMMIT}" ]; then
+            echo "Release ${TAG} points to ${TAG_COMMIT}, not CI commit ${WORKFLOW_COMMIT}. Refusing to deploy a mismatched image." >&2
+            exit 1
           fi
+          TARGET_COMMIT="${WORKFLOW_COMMIT:-${TAG_COMMIT}}"
           echo "DEPLOY_TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "Deploying release tag: ${TAG}"
+          echo "DEPLOY_COMMIT=${TARGET_COMMIT}" >> "$GITHUB_ENV"
+          echo "Deploying release tag: ${TAG} (commit ${TARGET_COMMIT})"
 
           # Synchronize latest reference template examples (does not overwrite live config.server.toml)
           cp deploy/server/compose.yaml deploy_pkg/examples/compose.server.example.yaml
@@ -54,6 +75,7 @@ jobs:
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/docker/aethergate' }}
           DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL || 'http://127.0.0.1:8080/healthz' }}
           DEPLOY_TAG: ${{ env.DEPLOY_TAG }}
+          DEPLOY_COMMIT: ${{ env.DEPLOY_COMMIT }}
           CR_PAT: ${{ secrets.GHCR_TOKEN || '' }}
           CR_USER: ${{ github.actor }}
         run: |
@@ -96,11 +118,12 @@ jobs:
 
           # Execute atomic compose pull with retry, recreate container, health check and automatic rollback
           ssh ${SSH_OPTS} -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            bash -s -- "${DEPLOY_DIR}" "${DEPLOY_TAG}" "${DEPLOY_HEALTH_URL}" << 'EOS'
+            bash -s -- "${DEPLOY_DIR}" "${DEPLOY_TAG}" "${DEPLOY_HEALTH_URL}" "${DEPLOY_COMMIT}" << 'EOS'
             set -euo pipefail
             DEPLOY_DIR="$1"
             TARGET_TAG="$2"
             DEPLOY_HEALTH_URL="$3"
+            EXPECTED_COMMIT="$4"
 
             cd "${DEPLOY_DIR}"
 
@@ -196,6 +219,16 @@ jobs:
               fi
               sleep 2
             done
+
+            if [ "$PROBE_SUCCESS" = "true" ] && [ -n "${EXPECTED_COMMIT}" ]; then
+              ACTUAL_COMMIT=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' aethergate-server 2>/dev/null || true)
+              if [ "${ACTUAL_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+                PROBE_SUCCESS=false
+                echo "Server image revision mismatch: expected ${EXPECTED_COMMIT}, got ${ACTUAL_COMMIT:-<missing>}" >&2
+              else
+                echo "Server image revision verified: ${ACTUAL_COMMIT}"
+              fi
+            fi
 
             if [ "$PROBE_SUCCESS" = "true" ]; then
               echo "Deployment succeeded! Pruning dangling images..."

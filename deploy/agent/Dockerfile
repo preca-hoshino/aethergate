@@ -5,7 +5,9 @@ ARG TARGETARCH
 ARG SINGBOX_VERSION=v1.14.6
 WORKDIR /src
 RUN git clone --depth 1 --branch ${SINGBOX_VERSION} https://github.com/SagerNet/sing-box.git sing-box
+COPY deploy/agent/sing-box-user.patch /tmp/sing-box-user.patch
 WORKDIR /src/sing-box
+RUN git apply /tmp/sing-box-user.patch && rm /tmp/sing-box-user.patch
 RUN ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && case "${ARCH}" in \
       amd64) GOARCH=amd64 ;; \
@@ -46,9 +48,11 @@ RUN TARGET="$(cat /tmp/rust-target)" \
     && install -d -m 0755 /out/etc/aethergate /out/var/lib/aethergate/wal /out/etc/aethergate/certs
 
 FROM scratch
+ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.title="Æthergate Agent" \
       org.opencontainers.image.description="Node agent and sing-box supervisor daemon" \
-      org.opencontainers.image.source="https://github.com/preca-hoshino/aethergate"
+      org.opencontainers.image.source="https://github.com/preca-hoshino/aethergate" \
+      org.opencontainers.image.revision="${GIT_COMMIT}"
 
 COPY --from=rust-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=singbox-builder /out/sing-box /usr/local/bin/sing-box

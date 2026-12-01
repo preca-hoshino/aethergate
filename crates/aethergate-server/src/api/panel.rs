@@ -1345,13 +1345,12 @@ pub async fn list_users(
         LEFT JOIN (
             SELECT
                 s.user_id,
-                COUNT(DISTINCT NULLIF(s.client_ip, '')) FILTER (
-                    WHERE s.last_seen_at >= NOW() - INTERVAL '90 seconds'
-                )::bigint AS active_devices,
+                COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices,
                 COALESCE(SUM(s.connection_count), 0)::bigint AS active_connections
             FROM user_node_sessions s
             JOIN nodes n ON n.id = s.node_id
             WHERE n.status = 'online'
+              AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
             GROUP BY s.user_id
         ) sess ON sess.user_id = u.id
         WHERE u.deleted_at IS NULL
@@ -1937,7 +1936,7 @@ pub async fn list_user_sessions(
         JOIN nodes n ON n.id = s.node_id
         WHERE s.user_id = $1
           AND n.status = 'online'
-          AND (s.connection_count > 0 OR s.last_seen_at >= NOW() - INTERVAL '90 seconds')
+          AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
         ORDER BY s.connection_count DESC, s.last_seen_at DESC, s.client_ip ASC
         ",
     )

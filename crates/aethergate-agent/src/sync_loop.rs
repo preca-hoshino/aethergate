@@ -759,6 +759,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_user_presence_keeps_user_connection_and_device_counts() {
+        let snap = ConnectionSnapshot {
+            per_user: HashMap::from([("ag_test".to_owned(), 3)]),
+            per_user_ips: HashMap::from([(
+                "ag_test".to_owned(),
+                HashMap::from([("203.0.113.7".to_owned(), 2), ("2001:db8::1".to_owned(), 1)]),
+            )]),
+            ..ConnectionSnapshot::default()
+        };
+
+        let presence = build_user_presence(&snap);
+        assert_eq!(presence.len(), 1);
+        assert_eq!(presence[0].proxy_username, "ag_test");
+        assert_eq!(presence[0].active_connections, 3);
+        assert_eq!(presence[0].active_ips.len(), 2);
+        assert_eq!(presence[0].active_ips[0].ip, "2001:db8::1");
+        assert_eq!(presence[0].active_ips[0].connections, 1);
+        assert_eq!(presence[0].active_ips[1].ip, "203.0.113.7");
+        assert_eq!(presence[0].active_ips[1].connections, 2);
+    }
+
+    #[test]
     fn delta_sync_upserts_and_revokes_users() {
         let u1 = Uuid::new_v4();
         let u2 = Uuid::new_v4();

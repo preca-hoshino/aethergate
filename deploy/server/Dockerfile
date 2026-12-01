@@ -39,9 +39,11 @@ RUN TARGET="$(cat /tmp/rust-target)" \
     && install -d -m 0755 -o 65532 -g 65532 /out/config
 
 FROM scratch
+ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.title="Æthergate Server" \
       org.opencontainers.image.description="Control plane for sing-box multi-protocol proxy clusters" \
-      org.opencontainers.image.source="https://github.com/preca-hoshino/aethergate"
+      org.opencontainers.image.source="https://github.com/preca-hoshino/aethergate" \
+      org.opencontainers.image.revision="${GIT_COMMIT}"
 
 COPY --from=rust-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=rust-builder /out/aethergate-server /aethergate-server

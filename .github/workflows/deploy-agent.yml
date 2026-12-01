@@ -34,11 +34,13 @@ jobs:
       should_deploy: ${{ steps.check.outputs.should_deploy }}
       release_tag: ${{ steps.check.outputs.release_tag }}
       matrix: ${{ steps.check.outputs.matrix }}
+      target_commit: ${{ steps.check.outputs.target_commit }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 50
 
       - name: Resolve release tag, change scope, and node matrix
@@ -48,19 +50,40 @@ jobs:
           INPUT_TAG: ${{ inputs.release_tag }}
           INPUT_NODE: ${{ inputs.target_node }}
           INPUT_FORCE: ${{ inputs.force }}
+          WORKFLOW_COMMIT: ${{ github.event.workflow_run.head_sha || '' }}
+          WORKFLOW_RUN_NUMBER: ${{ github.event.workflow_run.run_number || '' }}
           AGENT_NODES_JSON: ${{ vars.AGENT_NODES_JSON }}
         run: |
           set -euo pipefail
 
           if [ -n "${INPUT_TAG}" ]; then
             TAG="${INPUT_TAG}"
+          elif [ -n "${WORKFLOW_COMMIT}" ] && [ -n "${WORKFLOW_RUN_NUMBER}" ]; then
+            SHORT_SHA="${WORKFLOW_COMMIT:0:6}"
+            SUFFIX="-b${WORKFLOW_RUN_NUMBER}-${SHORT_SHA}"
+            RELEASES=$(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName)
+            TAG=$(printf '%s' "${RELEASES}" | jq -r --arg suffix "${SUFFIX}" '[.[] | select(.tagName | endswith($suffix))][0].tagName // empty')
+            if [ -z "${TAG}" ]; then
+              echo "No release tag found for successful CI run ${WORKFLOW_RUN_NUMBER} (${WORKFLOW_COMMIT})." >&2
+              exit 1
+            fi
           else
             TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+            if [ -z "${TAG}" ] || [ "${TAG}" = "null" ]; then
+              echo "No GitHub Release found; cannot resolve a deployable commit." >&2
+              exit 1
+            fi
           fi
-          if [ -z "${TAG}" ] || [ "${TAG}" = "null" ]; then
-            TAG="latest"
+
+          git fetch --force --tags --depth=50 origin
+          TAG_COMMIT=$(git rev-parse --verify "${TAG}^{commit}")
+          if [ -n "${WORKFLOW_COMMIT}" ] && [ "${TAG_COMMIT}" != "${WORKFLOW_COMMIT}" ]; then
+            echo "Release ${TAG} points to ${TAG_COMMIT}, not CI commit ${WORKFLOW_COMMIT}. Refusing to deploy a mismatched image." >&2
+            exit 1
           fi
+          TARGET_COMMIT="${WORKFLOW_COMMIT:-${TAG_COMMIT}}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "target_commit=${TARGET_COMMIT}" >> "$GITHUB_OUTPUT"
 
           SHOULD_DEPLOY="false"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -135,6 +158,7 @@ jobs:
           NODE_JUMP: ${{ matrix.node.jump || false }}
           NODE_SSH_RSA: ${{ matrix.node.ssh_rsa || false }}
           TARGET_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET_COMMIT: ${{ needs.prepare.outputs.target_commit }}
           AGENT_SSH_KEYS_JSON: ${{ secrets.AGENT_SSH_KEYS_JSON }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
@@ -208,11 +232,12 @@ jobs:
           fi
 
           echo "Deploying ${TARGET_TAG} to ${NODE_NAME} (${NODE_HOST})..."
-          ssh target sh -s -- "${NODE_DIR}" "${TARGET_TAG}" "${NODE_CLASH_PORT}" << 'EOS'
+          ssh target sh -s -- "${NODE_DIR}" "${TARGET_TAG}" "${NODE_CLASH_PORT}" "${TARGET_COMMIT}" << 'EOS'
             set -eu
             DEPLOY_DIR="$1"
             TARGET_TAG="$2"
             CLASH_PORT="$3"
+            EXPECTED_COMMIT="$4"
 
             cd "${DEPLOY_DIR}"
 
@@ -316,6 +341,16 @@ jobs:
                 break
               fi
             done
+
+            if [ "${PROBE_OK}" -eq 1 ] && [ "${CLASH_READY}" -eq 1 ] && [ -n "${EXPECTED_COMMIT}" ]; then
+              ACTUAL_COMMIT=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' aethergate-agent 2>/dev/null || true)
+              if [ "${ACTUAL_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+                PROBE_OK=0
+                echo "Agent image revision mismatch: expected ${EXPECTED_COMMIT}, got ${ACTUAL_COMMIT:-<missing>}" >&2
+              else
+                echo "Agent image revision verified: ${ACTUAL_COMMIT}"
+              fi
+            fi
 
             if [ "${PROBE_OK}" -eq 1 ] && [ "${CLASH_READY}" -eq 1 ]; then
               echo "Verification succeeded! Pruning unused images..."

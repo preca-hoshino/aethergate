@@ -184,15 +184,20 @@ jobs:
             name: singbox-linux-arm64
             bin: sing-box-v1.14.6-v2ray-linux-arm64
     steps:
+      - name: Checkout repository (for sing-box compatibility patch)
+        uses: actions/checkout@v4
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
 
-      - name: Build sing-box with with_v2ray_api
+      - name: Build patched sing-box with with_v2ray_api
         run: |
           git clone --depth 1 --branch v1.14.6 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          git -C /tmp/sing-box apply "${GITHUB_WORKSPACE}/deploy/agent/sing-box-user.patch"
           cd /tmp/sing-box
+          go test ./experimental/clashapi -run '^TestConnectionObjectIncludesAuthenticatedUser$' -count=1
           mkdir -p "${GITHUB_WORKSPACE}/dist-singbox"
           CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" go build \
             -trimpath -ldflags "-s -w" \
@@ -247,7 +252,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=docker-server-${{ matrix.arch }}
 
       - name: Smoke test server container
-        run: bash scripts/test-docker-server.sh "aethergate-server:test-${{ matrix.arch }}"
+        run: bash scripts/test-docker-server.sh "aethergate-server:test-${{ matrix.arch }}" "${{ github.sha }}"
 
       - name: Build local agent test image
         uses: docker/build-push-action@v6
@@ -257,12 +262,13 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           provenance: false
+          build-args: GIT_COMMIT=${{ github.sha }}
           tags: aethergate-agent:test-${{ matrix.arch }}
           cache-from: type=gha,scope=docker-agent-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-agent-${{ matrix.arch }}
 
       - name: Smoke test agent container
-        run: bash scripts/test-docker-agent.sh "aethergate-agent:test-${{ matrix.arch }}"
+        run: bash scripts/test-docker-agent.sh "aethergate-agent:test-${{ matrix.arch }}" "${{ github.sha }}"
 
       - name: Resolve lowercase GHCR owner
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -299,6 +305,7 @@ jobs:
           file: ./deploy/agent/Dockerfile
           platforms: ${{ matrix.platform }}
           provenance: false
+          build-args: GIT_COMMIT=${{ github.sha }}
           outputs: type=image,name=ghcr.io/${{ steps.meta.outputs.owner }}/aethergate-agent,push-by-digest=true,push=true
           cache-from: type=gha,scope=docker-agent-${{ matrix.arch }}
 
@@ -363,8 +370,8 @@ jobs:
           - **Server macOS ARM64**: \`aethergate-server-macos-arm64\`
           - **Agent Linux x64 (musl)**: \`aethergate-agent-linux-x64\`
           - **Agent Linux ARM64 (musl)**: \`aethergate-agent-linux-arm64\`
-          - **sing-box v1.14.6 (with_v2ray_api) x64**: \`sing-box-v1.14.6-v2ray-linux-amd64\`
-          - **sing-box v1.14.6 (with_v2ray_api) ARM64**: \`sing-box-v1.14.6-v2ray-linux-arm64\`
+          - **sing-box v1.14.6 (with_v2ray_api + Clash metadata.user) x64**: \`sing-box-v1.14.6-v2ray-linux-amd64\`
+          - **sing-box v1.14.6 (with_v2ray_api + Clash metadata.user) ARM64**: \`sing-box-v1.14.6-v2ray-linux-arm64\`
 
           #### Docker 多架构镜像 (amd64 / arm64)
           - **Server**: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/aethergate-server:${RELEASE_TAG}\`
