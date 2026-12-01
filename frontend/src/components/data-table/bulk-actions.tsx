@@ -2,8 +2,8 @@ import { useEffect, type ReactNode } from 'react'
 import { type Table } from '@tanstack/react-table'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { CLOSE_BUTTON_CLASS } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -21,6 +21,8 @@ export function DataTableBulkActions<TData>({
   const { t } = useTranslation()
   const selectedRows = table.getFilteredSelectedRowModel().rows
   const selectedCount = selectedRows.length
+
+  const selectedPrefix = t('table.bulkSelectedPrefix')
 
   useEffect(() => {
     if (selectedCount === 0) return
@@ -49,18 +51,16 @@ export function DataTableBulkActions<TData>({
       >
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
+            <button
               type="button"
-              variant="outline"
-              size="icon"
-              className="size-6 rounded-full"
+              className={CLOSE_BUTTON_CLASS}
               aria-label={t('table.clearSelection')}
               onClick={() => {
                 table.resetRowSelection()
               }}
             >
-              <X className="size-3.5" />
-            </Button>
+              <X className="size-4" />
+            </button>
           </TooltipTrigger>
           <TooltipContent>
             <p>{t('table.clearSelectionHint')}</p>
@@ -68,13 +68,14 @@ export function DataTableBulkActions<TData>({
         </Tooltip>
 
         <div className="flex items-center gap-1.5 text-sm font-medium whitespace-nowrap">
+          {selectedPrefix.length > 0 ? <span>{selectedPrefix}</span> : null}
           <Badge variant="default" className="rounded-md px-1.5 font-mono text-xs">
             {selectedCount}
           </Badge>
           <span>{t('table.bulkSelected', { entity: entityName })}</span>
         </div>
 
-        <Separator orientation="vertical" className="mx-0.5 h-5" />
+        <Separator orientation="vertical" className="mx-0.5 hidden data-[orientation=vertical]:h-5 sm:block" />
 
         <div className="flex flex-wrap items-center gap-1.5">{children}</div>
       </div>

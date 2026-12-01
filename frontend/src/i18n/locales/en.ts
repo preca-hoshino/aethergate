@@ -127,6 +127,7 @@ export const en = {
     selectedCount: '{{count}} selected',
     clearSelection: 'Clear selection',
     clearSelectionHint: 'Clear selection (Esc)',
+    bulkSelectedPrefix: '',
     bulkSelected: '{{entity}} selected',
     bulkActionsAria: 'Bulk actions for {{count}} selected {{entity}}',
     selectAll: 'Select all',
