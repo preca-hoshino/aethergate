@@ -3,6 +3,7 @@ import { Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -104,7 +105,7 @@ export function EntitySelectorList({
               <div
                 key={item.id}
                 className={cn(
-                  'group hover:bg-muted/60 flex items-center gap-2 px-2.5 py-2 text-xs transition-colors',
+                  'group hover:bg-muted/60 flex items-center gap-2 px-2.5 py-2.5 transition-colors',
                   !item.selected && indicatorMode === 'legend' && 'opacity-45',
                 )}
               >
@@ -113,7 +114,7 @@ export function EntitySelectorList({
                   onClick={() => {
                     onToggle(item.id)
                   }}
-                  className="flex min-w-0 flex-1 items-center gap-2 text-start"
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
                 >
                   {indicatorMode === 'checkbox' ? (
                     <Checkbox
@@ -122,6 +123,11 @@ export function EntitySelectorList({
                       aria-hidden="true"
                       className="pointer-events-none"
                     />
+                  ) : item.kind === 'user' ? (
+                    <span
+                      className="h-8 w-1 shrink-0 rounded-full"
+                      style={{ backgroundColor: item.color }}
+                    />
                   ) : (
                     <span
                       className="inline-block size-2.5 shrink-0 rounded-full ring-1 ring-black/10 dark:ring-white/15"
@@ -129,17 +135,50 @@ export function EntitySelectorList({
                     />
                   )}
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      {item.status && <StatusDot status={item.status} />}
-                      <span className="truncate font-medium">{item.label}</span>
-                      {item.badge && (
-                        <Badge variant="outline" className="h-4 px-1 font-mono text-[10px] leading-none">
-                          {item.badge}
-                        </Badge>
-                      )}
+                  {item.kind === 'user' ? (
+                    <>
+                      <Avatar className="size-9 shrink-0">
+                        <AvatarImage
+                          src={item.avatarUrl ?? undefined}
+                          alt={item.label}
+                          referrerPolicy="no-referrer"
+                        />
+                        <AvatarFallback>{item.label.slice(0, 2).toUpperCase()}</AvatarFallback>
+                      </Avatar>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm leading-none font-medium">{item.label}</span>
+                          {item.isDeleted && (
+                            <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                              {t('common.deleted')}
+                            </Badge>
+                          )}
+                        </div>
+                        {item.subLabel && (
+                          <div
+                            className={cn(
+                              'text-muted-foreground mt-1 truncate text-xs',
+                              item.subLabelMono && 'font-mono',
+                            )}
+                          >
+                            {item.subLabel}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs">
+                        {item.status && <StatusDot status={item.status} />}
+                        <span className="truncate font-medium">{item.label}</span>
+                        {item.badge && (
+                          <Badge variant="outline" className="h-4 px-1 font-mono text-[10px] leading-none">
+                            {item.badge}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </button>
 
                 <button
@@ -152,7 +191,7 @@ export function EntitySelectorList({
                   {t('dataBoard.filter.onlyThis')}
                 </button>
 
-                <span className="text-muted-foreground shrink-0 font-mono text-[11px] tabular-nums">
+                <span className="shrink-0 font-mono text-xs font-medium tabular-nums">
                   {formatValue(item.primaryValue)}
                 </span>
               </div>

@@ -174,7 +174,7 @@ export function DataBoardPage() {
         </CardHeader>
 
         <CardContent className="pt-5">
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_280px] xl:grid-cols-[minmax(0,1fr)_310px]">
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_330px]">
             <DataBoardChart
               isLoading={isLoading}
               hasRawPoints={(data?.points.length ?? 0) > 0}

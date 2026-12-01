@@ -14,8 +14,12 @@ export interface DataBoardCapabilities {
 
 export interface SelectableEntity {
   id: string
+  kind: 'user' | 'node'
   label: string
   subLabel?: string
+  subLabelMono?: boolean
+  avatarUrl?: string | null
+  isDeleted?: boolean
   badge?: string
   status?: string
   color: string

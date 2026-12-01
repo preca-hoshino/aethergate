@@ -217,6 +217,8 @@ export type DataBoardScope = 'admin' | 'self'
 export interface DataBoardUser {
   user_id: string
   display_name: string
+  email: string | null
+  avatar_url: string | null
   proxy_username: string
   is_deleted: boolean
   total_uplink_bytes: number

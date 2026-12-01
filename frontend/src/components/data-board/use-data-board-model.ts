@@ -245,11 +245,16 @@ export function useDataBoardModel({
       const peakBps = isNodeFiltered
         ? (agg?.peakBps ?? 0)
         : (agg?.peakBps ?? pickEntityFallbackPeak(u.peak_uplink_bps, u.peak_downlink_bps, direction))
+      const email = u.email?.trim()
 
       return {
         id: u.user_id,
-        label: u.is_deleted ? `${u.display_name} (${deletedLabel})` : u.display_name,
-        subLabel: u.proxy_username,
+        kind: 'user' as const,
+        label: u.display_name,
+        subLabel: email || u.proxy_username,
+        subLabelMono: !email,
+        avatarUrl: u.avatar_url,
+        isDeleted: u.is_deleted,
         color: userColorMap.get(u.user_id) ?? '#2563eb',
         selected: selectedUserIds.has(u.user_id),
         primaryValue: measure === 'bandwidth' ? peakBps : trafficBytes,
@@ -267,7 +272,6 @@ export function useDataBoardModel({
     aggregated.userAgg,
     isNodeFiltered,
     direction,
-    deletedLabel,
     userColorMap,
     selectedUserIds,
     measure,
@@ -285,6 +289,7 @@ export function useDataBoardModel({
 
       return {
         id: n.node_id,
+        kind: 'node' as const,
         label: n.node_name,
         badge: n.region,
         status: n.status,
@@ -317,7 +322,11 @@ export function useDataBoardModel({
     if (effectiveSeriesBy === 'user') {
       return userItems
         .filter((item) => item.selected)
-        .map((item) => ({ id: item.id, name: item.label, color: item.color }))
+        .map((item) => ({
+          id: item.id,
+          name: item.isDeleted ? `${item.label} (${deletedLabel})` : item.label,
+          color: item.color,
+        }))
     }
     return nodeItems
       .filter((item) => item.selected)
@@ -328,6 +337,7 @@ export function useDataBoardModel({
     effectiveSeriesBy,
     userItems,
     nodeItems,
+    deletedLabel,
   ])
 
   const seriesMetaMap = useMemo(() => {

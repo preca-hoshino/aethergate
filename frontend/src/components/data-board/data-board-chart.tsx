@@ -1,8 +1,85 @@
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { BucketCellStat, ChartRow, ChartSeriesMeta, MeasureKind } from './types'
+
+const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
+const BPS_UNITS = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'] as const
+const NICE_INT_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000] as const
+
+interface YAxisScale {
+  ticks: number[]
+  topRaw: number
+  formatTick: (rawVal: number) => string
+}
+
+function buildYAxisScale(
+  chartRows: ReadonlyArray<ChartRow>,
+  chartSeries: ReadonlyArray<ChartSeriesMeta>,
+  measure: MeasureKind,
+): YAxisScale {
+  const base = measure === 'bandwidth' ? 1000 : 1024
+  const rawScale = measure === 'bandwidth' ? 8 : 1
+  const units = measure === 'bandwidth' ? BPS_UNITS : BYTE_UNITS
+
+  let maxRaw = 0
+  for (const row of chartRows) {
+    for (const s of chartSeries) {
+      const val = row[s.id]
+      if (typeof val === 'number' && val > maxRaw) {
+        maxRaw = val
+      }
+    }
+  }
+
+  const maxDisplay = maxRaw * rawScale
+  if (!Number.isFinite(maxDisplay) || maxDisplay <= 0) {
+    const unit = units[0]
+    return {
+      ticks: [0, 1, 2, 3, 4].map((v) => v / rawScale),
+      topRaw: 4 / rawScale,
+      formatTick: (rawVal: number) => {
+        const display = Math.round(rawVal * rawScale)
+        return display === 0 ? '0' : `${display} ${unit}`
+      },
+    }
+  }
+
+  let unitIndex = Math.min(Math.floor(Math.log(maxDisplay) / Math.log(base)), units.length - 1)
+  unitIndex = Math.max(0, unitIndex)
+  let unitFactor = Math.pow(base, unitIndex)
+
+  if (unitIndex > 0 && maxDisplay / unitFactor < 2) {
+    unitIndex -= 1
+    unitFactor = Math.pow(base, unitIndex)
+  }
+
+  const maxInUnit = maxDisplay / unitFactor
+  const step =
+    NICE_INT_STEPS.find((candidate) => Math.ceil(maxInUnit / candidate) <= 5) ??
+    Math.ceil(maxInUnit / 5)
+  const intervalCount = Math.max(2, Math.ceil(maxInUnit / step))
+
+  const ticksInUnit: number[] = []
+  for (let i = 0; i <= intervalCount; i += 1) {
+    ticksInUnit.push(i * step)
+  }
+
+  const ticks = ticksInUnit.map((v) => (v * unitFactor) / rawScale)
+  const topRaw = ticks[ticks.length - 1] ?? 0
+  const unitLabel = units[unitIndex] ?? units[0]
+
+  return {
+    ticks,
+    topRaw,
+    formatTick: (rawVal: number) => {
+      const rounded = Math.round((rawVal * rawScale) / unitFactor)
+      return rounded === 0 ? '0' : `${rounded} ${unitLabel}`
+    },
+  }
+}
 
 interface TooltipEntry {
   dataKey?: string | number
@@ -130,6 +207,11 @@ export function DataBoardChart({
 }: DataBoardChartProps) {
   const { t } = useTranslation()
 
+  const yScale = useMemo(
+    () => buildYAxisScale(chartRows, chartSeries, measure),
+    [chartRows, chartSeries, measure],
+  )
+
   if (isLoading) {
     return <Skeleton className="h-[400px] w-full rounded-lg lg:h-[540px]" />
   }
@@ -150,9 +232,6 @@ export function DataBoardChart({
     )
   }
 
-  const formatYAxis = (v: number) =>
-    measure === 'bandwidth' ? formatBytesPerSecAsBps(v) : formatBytes(v)
-
   return (
     <div className="h-[400px] w-full lg:h-[540px]">
       <ResponsiveContainer width="100%" height="100%">
@@ -167,12 +246,15 @@ export function DataBoardChart({
             minTickGap={48}
           />
           <YAxis
+            type="number"
+            domain={[0, yScale.topRaw]}
+            ticks={yScale.ticks}
             stroke="#888888"
             fontSize={12}
             tickLine={false}
             axisLine={false}
-            width={82}
-            tickFormatter={formatYAxis}
+            width={76}
+            tickFormatter={yScale.formatTick}
           />
           <Tooltip
             content={({ active, payload }) => {
