@@ -523,7 +523,10 @@ pub async fn list_nodes(
                 COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices
             FROM user_node_sessions s
             JOIN nodes n2 ON n2.id = s.node_id
+            JOIN users u ON u.id = s.user_id
             WHERE n2.status = 'online'
+              AND u.deleted_at IS NULL
+              AND u.account_type = 'user'
               AND s.connection_count > 0
               AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
             GROUP BY s.node_id
@@ -995,6 +998,7 @@ pub async fn list_node_sessions(
         WHERE s.node_id = $1
           AND n.status = 'online'
           AND u.deleted_at IS NULL
+          AND u.account_type = 'user'
           AND s.connection_count > 0
           AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
         ORDER BY s.connection_count DESC, s.last_seen_at DESC, s.client_ip ASC

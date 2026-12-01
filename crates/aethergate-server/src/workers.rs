@@ -135,7 +135,10 @@ pub async fn fetch_live_node_metrics(state: &AppState) -> Result<Vec<LiveNodeMet
                 COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices
             FROM user_node_sessions s
             JOIN nodes n2 ON n2.id = s.node_id
+            JOIN users u ON u.id = s.user_id
             WHERE n2.status = 'online'
+              AND u.deleted_at IS NULL
+              AND u.account_type = 'user'
               AND s.connection_count > 0
               AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
             GROUP BY s.node_id
