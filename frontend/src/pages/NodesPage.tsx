@@ -360,12 +360,15 @@ export function NodesPage() {
           const node = row.original
           const devices = liveNodes[node.id]?.active_devices ?? node.active_devices
           const connections = liveNodes[node.id]?.active_connections ?? node.active_connections
+          const isActive = devices > 0 || connections > 0
+          const toneClass = isActive
+            ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15'
+            : 'text-muted-foreground border-transparent hover:border-border/60 hover:bg-muted'
           return (
             <SessionsCellButton
               devicesLabel={String(devices)}
               connectionsLabel={String(connections)}
-              devicesToneClass={devices > 0 ? 'text-foreground' : 'text-muted-foreground'}
-              connectionsToneClass={connections > 0 ? 'text-foreground' : 'text-muted-foreground'}
+              toneClass={toneClass}
               title={t('nodes.sessionsDialog.title', { name: node.name })}
               onClick={() => {
                 setSessionTarget(node)

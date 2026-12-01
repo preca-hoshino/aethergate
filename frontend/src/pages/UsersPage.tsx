@@ -494,33 +494,27 @@ export function UsersPage() {
           const u = row.original
           const overDevices = u.max_devices !== null && u.active_devices > u.max_devices
           const atDevices = !overDevices && u.max_devices !== null && u.active_devices === u.max_devices
-          const devicesToneClass = overDevices
-            ? 'text-destructive font-semibold'
-            : atDevices
-              ? 'text-amber-600 dark:text-amber-400 font-medium'
-              : u.active_devices > 0
-                ? 'text-foreground'
-                : 'text-muted-foreground'
-
           const overConns = u.max_connections !== null && u.active_connections > u.max_connections
           const nearConns =
             !overConns &&
             u.max_connections !== null &&
             u.active_connections >= Math.ceil(u.max_connections * 0.9)
-          const connectionsToneClass = overConns
-            ? 'text-destructive font-semibold'
-            : nearConns
-              ? 'text-amber-600 dark:text-amber-400 font-medium'
-              : u.active_connections > 0
-                ? 'text-foreground'
-                : 'text-muted-foreground'
+          const isActive = u.active_devices > 0 || u.active_connections > 0
+
+          const toneClass =
+            overDevices || overConns
+              ? 'text-destructive border-destructive/50 bg-destructive/10 hover:bg-destructive/15 font-semibold'
+              : atDevices || nearConns
+                ? 'text-amber-600 dark:text-amber-400 border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 font-medium'
+                : isActive
+                  ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15'
+                  : 'text-muted-foreground border-transparent hover:border-border/60 hover:bg-muted'
 
           return (
             <SessionsCellButton
               devicesLabel={`${u.active_devices} / ${u.max_devices ?? '∞'}`}
               connectionsLabel={`${u.active_connections} / ${u.max_connections ?? '∞'}`}
-              devicesToneClass={devicesToneClass}
-              connectionsToneClass={connectionsToneClass}
+              toneClass={toneClass}
               title={t('users.sessionsDialog.title', { name: u.display_name })}
               onClick={() => {
                 setSessionTarget(u)

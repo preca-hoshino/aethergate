@@ -17,41 +17,41 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 export interface SessionsCellButtonProps {
   devicesLabel: string
   connectionsLabel: string
-  devicesToneClass?: string
-  connectionsToneClass?: string
+  toneClass: string
   title: string
   onClick: () => void
 }
 
 /**
- * Merged single-button trigger for devices + connections using the borderless ghost style.
+ * Merged single-button trigger for devices + connections arranged side-by-side inside a status-tinted pill.
  */
 export function SessionsCellButton({
   devicesLabel,
   connectionsLabel,
-  devicesToneClass,
-  connectionsToneClass,
+  toneClass,
   title,
   onClick,
 }: SessionsCellButtonProps) {
   return (
-    <Button
+    <button
       type="button"
-      variant="ghost"
-      size="sm"
       onClick={onClick}
       title={title}
-      className="-ms-2 h-auto flex-col items-start justify-center gap-0.5 px-2 py-1 font-mono text-xs leading-tight font-normal tabular-nums"
+      className={cn(
+        'inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-0.5 font-mono text-xs whitespace-nowrap tabular-nums transition-colors',
+        toneClass,
+      )}
     >
-      <span className={cn('inline-flex items-center gap-1.5', devicesToneClass)}>
+      <span className="inline-flex items-center gap-1">
         <Laptop className="size-3.5 shrink-0" />
         <span>{devicesLabel}</span>
       </span>
-      <span className={cn('inline-flex items-center gap-1.5', connectionsToneClass)}>
+      <span aria-hidden="true" className="h-3 w-px bg-current/25" />
+      <span className="inline-flex items-center gap-1">
         <Activity className="size-3.5 shrink-0" />
         <span>{connectionsLabel}</span>
       </span>
-    </Button>
+    </button>
   )
 }
 
@@ -111,7 +111,7 @@ export function LiveSessionsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[85dvh] w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] flex-col gap-4 p-4 sm:max-w-3xl sm:p-6 lg:max-w-4xl">
-        <DialogHeader className="min-w-0 pr-6 text-left">
+        <DialogHeader className="min-w-0 pr-10 text-left">
           <DialogTitle className="flex min-w-0 items-center gap-2 leading-snug">{title}</DialogTitle>
           <DialogDescription className="break-words">{description}</DialogDescription>
         </DialogHeader>
