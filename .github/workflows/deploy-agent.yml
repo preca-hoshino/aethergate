@@ -20,6 +20,10 @@ on:
         required: false
         default: false
 
+concurrency:
+  group: deploy-agent-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     name: Prepare Agent Rollout Matrix
@@ -105,7 +109,7 @@ jobs:
 
             if [ -z "${CHANGED}" ]; then
               SHOULD_DEPLOY="true"
-            elif printf '%s\n' "${CHANGED}" | grep -qE '^(crates/aethergate-agent/|crates/aethergate-protocol/|deploy/agent/|\.github/workflows/ci-release\.yml)'; then
+            elif printf '%s\n' "${CHANGED}" | grep -qE '^(crates/aethergate-agent/|crates/aethergate-protocol/|deploy/agent/|\.github/workflows/(ci-release|deploy-agent)\.yml)'; then
               SHOULD_DEPLOY="true"
             fi
           fi
@@ -141,7 +145,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
-      fail-fast: true
+      # A slow or unreachable node must not cancel deployments to the remaining nodes.
+      fail-fast: false
       max-parallel: 1
       matrix:
         node: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -273,22 +278,55 @@ jobs:
             fi
             echo "Current active tag: ${PREV_TAG}, Target deploy tag: ${TARGET_TAG}"
 
-            # 1. Pre-pull image with progressive retries before touching the running container
+            # Resolve the exact Compose image so we can fall back between the China mirror and GHCR.
+            IMAGE_REF=$(AETHERGATE_TAG="${TARGET_TAG}" docker compose -f "${COMPOSE_FILE}" config --images | head -n 1)
+            if [ -z "${IMAGE_REF}" ]; then
+              echo "Could not resolve the agent image for tag ${TARGET_TAG}." >&2
+              exit 1
+            fi
+            case "${IMAGE_REF}" in
+              ghcr.nju.edu.cn/*) FALLBACK_IMAGE="ghcr.io/${IMAGE_REF#ghcr.nju.edu.cn/}" ;;
+              ghcr.io/*) FALLBACK_IMAGE="ghcr.nju.edu.cn/${IMAGE_REF#ghcr.io/}" ;;
+              *) FALLBACK_IMAGE="" ;;
+            esac
+
+            # Bound every pull, try the configured mirror first, then the canonical GHCR registry.
+            # No running container or tag file is changed until the new image is present locally.
             PULL_OK=0
-            MAX_PULL_ATTEMPTS=6
-            for attempt in $(seq 1 $MAX_PULL_ATTEMPTS); do
-              echo "Pulling agent image for tag ${TARGET_TAG} (attempt ${attempt}/${MAX_PULL_ATTEMPTS})..."
-              if AETHERGATE_TAG="${TARGET_TAG}" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
+            MAX_PULL_ATTEMPTS=2
+            PULL_TIMEOUT_SECONDS=180
+            for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
+              echo "Pulling agent image ${IMAGE_REF} (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
+              if AETHERGATE_TAG="${TARGET_TAG}" timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
                 PULL_OK=1
-                echo "Agent image pull succeeded on attempt ${attempt}."
                 break
               fi
-              BACKOFF=$((attempt * 10))
-              echo "Image pull attempt ${attempt} failed; retrying in ${BACKOFF}s..." >&2
-              sleep ${BACKOFF}
+              if [ "${attempt}" -lt "${MAX_PULL_ATTEMPTS}" ]; then
+                BACKOFF=$((attempt * 15))
+                echo "Image pull failed; retrying in ${BACKOFF}s..." >&2
+                sleep "${BACKOFF}"
+              fi
             done
+
+            if [ "${PULL_OK}" -ne 1 ] && [ -n "${FALLBACK_IMAGE}" ]; then
+              echo "Primary registry unavailable; trying fallback image ${FALLBACK_IMAGE}..." >&2
+              for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
+                echo "Pulling fallback image (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
+                if timeout "${PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}"; then
+                  if docker tag "${FALLBACK_IMAGE}" "${IMAGE_REF}"; then
+                    PULL_OK=1
+                    break
+                  fi
+                fi
+                if [ "${attempt}" -lt "${MAX_PULL_ATTEMPTS}" ]; then
+                  BACKOFF=$((attempt * 15))
+                  echo "Fallback pull failed; retrying in ${BACKOFF}s..." >&2
+                  sleep "${BACKOFF}"
+                fi
+              done
+            fi
             if [ "${PULL_OK}" -ne 1 ]; then
-              echo "Failed to pull image ${TARGET_TAG} after ${MAX_PULL_ATTEMPTS} attempts; keeping existing container untouched." >&2
+              echo "Failed to pull agent image ${IMAGE_REF} from primary and fallback registries; keeping existing container untouched." >&2
               exit 1
             fi
 
@@ -362,7 +400,7 @@ jobs:
             echo "Verification failed (PROBE_OK=${PROBE_OK}, CLASH_READY=${CLASH_READY})! Rolling back to ${PREV_TAG}..." >&2
             set_tag "${PREV_TAG}"
             for rb_attempt in 1 2 3; do
-              if docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
+              if timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
                 break
               fi
               sleep 5
