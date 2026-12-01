@@ -92,7 +92,7 @@ pub async fn ingest_telemetry_batch(
 
     let per_logical_node =
         ingest_inbound_slices(&mut tx, stat_month, node_id, batch, &lookups.owner_map).await?;
-    let user_totals = ingest_user_samples(
+    let end_user_per_node = ingest_user_samples(
         &mut tx,
         stat_month,
         node_id,
@@ -101,35 +101,15 @@ pub async fn ingest_telemetry_batch(
         &per_logical_node,
     )
     .await?;
-    persist_node_monthly_totals(
-        &mut tx,
-        stat_month,
-        node_id,
-        batch.window_ms,
-        lookups.has_child_logical_nodes,
-        per_logical_node,
-        user_totals,
-    )
-    .await?;
+    persist_node_monthly_totals(&mut tx, stat_month, end_user_per_node).await?;
 
     tx.commit().await?;
     state.mark_ws_dirty();
     Ok(true)
 }
 
-/// Aggregated physical and fallback logical totals collected while ingesting `user_samples`.
-struct UserSampleTotals {
-    /// Total uplink bytes across all user samples.
-    node_uplink: i64,
-    /// Total downlink bytes across all user samples.
-    node_downlink: i64,
-    /// Peak uplink rate across all user samples.
-    node_peak_up: i64,
-    /// Peak downlink rate across all user samples.
-    node_peak_down: i64,
-    /// Fallback per-node `(up, down, peak_up, peak_down)` when `inbound_slices` is empty.
-    fallback_per_logical_node: HashMap<Uuid, (i64, i64, i64, i64)>,
-}
+/// Aggregated end-user `(uplink_bytes, downlink_bytes, peak_uplink_bps, peak_downlink_bps)` per node.
+type EndUserPerNodeTotals = HashMap<Uuid, (i64, i64, i64, i64)>;
 
 /// Processes `inbound_slices`, updates inbound monthly/raw tables, and returns per-node byte totals.
 async fn ingest_inbound_slices(
@@ -159,8 +139,10 @@ async fn ingest_inbound_slices(
 
 /// Processes `user_samples` and attributes per-node usage to physical or logical nodes.
 ///
-/// Traffic is recorded for all matching accounts (including `relay` accounts) so toggling
-/// `account_type` on the panel immediately affects charts/reports without losing history.
+/// Traffic is recorded for all matching accounts (including `relay` accounts) in
+/// `user_monthly_traffic` and `user_node_monthly_traffic`, while only `account_type = 'user'`
+/// traffic is returned for `node_monthly_traffic` so relay hop traffic is not double-counted
+/// on landing nodes or polluted by unauthenticated port scans.
 async fn ingest_user_samples(
     tx: &mut Transaction<'_, Postgres>,
     stat_month: NaiveDate,
@@ -168,14 +150,8 @@ async fn ingest_user_samples(
     batch: &TelemetryBatchRequest,
     lookups: &TelemetryLookups,
     per_logical_node: &HashMap<Uuid, (i64, i64)>,
-) -> Result<UserSampleTotals, sqlx::Error> {
-    let mut totals = UserSampleTotals {
-        node_uplink: 0,
-        node_downlink: 0,
-        node_peak_up: 0,
-        node_peak_down: 0,
-        fallback_per_logical_node: HashMap::new(),
-    };
+) -> Result<EndUserPerNodeTotals, sqlx::Error> {
+    let mut end_user_per_node: EndUserPerNodeTotals = HashMap::new();
 
     for sample in &batch.user_samples {
         let up = i64::try_from(sample.uplink_bytes).unwrap_or(i64::MAX);
@@ -183,21 +159,28 @@ async fn ingest_user_samples(
         let up_bps = i64::try_from(sample.uplink_bps).unwrap_or(i64::MAX);
         let down_bps = i64::try_from(sample.downlink_bps).unwrap_or(i64::MAX);
 
-        totals.node_uplink = totals.node_uplink.saturating_add(up);
-        totals.node_downlink = totals.node_downlink.saturating_add(down);
-        totals.node_peak_up = totals.node_peak_up.max(up_bps);
-        totals.node_peak_down = totals.node_peak_down.max(down_bps);
-
-        if let Some(&user_id) = lookups.user_map.get(&sample.proxy_username) {
-            let empty_grants = Vec::new();
+        if let Some(&(user_id, is_end_user)) = lookups.user_map.get(&sample.proxy_username) {
+            let empty_nodes = Vec::new();
             let granted = lookups
                 .user_family_grants
                 .get(&user_id)
-                .unwrap_or(&empty_grants);
+                .unwrap_or(&empty_nodes);
+            let sample_active_nodes =
+                resolve_sample_active_nodes(&sample.active_inbounds, &lookups.owner_map);
+            let active_nodes: &[Uuid] = if sample_active_nodes.is_empty() {
+                lookups
+                    .user_recent_session_nodes
+                    .get(&user_id)
+                    .map_or(&[], Vec::as_slice)
+            } else {
+                &sample_active_nodes
+            };
+
             let allocations = distribute_user_traffic_to_nodes(
                 physical_node_id,
                 lookups.has_child_logical_nodes,
                 granted,
+                active_nodes,
                 per_logical_node,
                 up,
                 down,
@@ -205,17 +188,20 @@ async fn ingest_user_samples(
                 down_bps,
             );
 
-            for &(target_node_id, alloc_up, alloc_down, alloc_up_bps, alloc_down_bps) in
-                &allocations
-            {
-                let fb = totals
-                    .fallback_per_logical_node
-                    .entry(target_node_id)
-                    .or_insert((0, 0, 0, 0));
-                fb.0 = fb.0.saturating_add(alloc_up);
-                fb.1 = fb.1.saturating_add(alloc_down);
-                fb.2 = fb.2.max(alloc_up_bps);
-                fb.3 = fb.3.max(alloc_down_bps);
+            if is_end_user {
+                for &(target_node_id, alloc_up, alloc_down, alloc_up_bps, alloc_down_bps) in
+                    &allocations
+                {
+                    if alloc_up > 0 || alloc_down > 0 {
+                        let entry = end_user_per_node
+                            .entry(target_node_id)
+                            .or_insert((0, 0, 0, 0));
+                        entry.0 = entry.0.saturating_add(alloc_up);
+                        entry.1 = entry.1.saturating_add(alloc_down);
+                        entry.2 = entry.2.max(alloc_up_bps);
+                        entry.3 = entry.3.max(alloc_down_bps);
+                    }
+                }
             }
 
             upsert_user_monthly(tx, stat_month, user_id, up, down, up_bps, down_bps).await?;
@@ -239,89 +225,52 @@ async fn ingest_user_samples(
         }
     }
 
-    Ok(totals)
+    Ok(end_user_per_node)
 }
 
-/// Persists `node_monthly_traffic` for a physical host or independently for its logical children.
+/// Resolves per-sample Clash inbound tags into deduplicated owning node UUIDs.
+fn resolve_sample_active_nodes(
+    active_inbounds: &[String],
+    owner_map: &HashMap<String, Uuid>,
+) -> Vec<Uuid> {
+    let mut nodes = Vec::new();
+    for tag in active_inbounds {
+        if let Some(&nid) = owner_map.get(tag)
+            && !nodes.contains(&nid)
+        {
+            nodes.push(nid);
+        }
+    }
+    nodes
+}
+
+/// Persists `node_monthly_traffic` exclusively from end-user (`account_type = 'user'`) allocations.
 async fn persist_node_monthly_totals(
     tx: &mut Transaction<'_, Postgres>,
     stat_month: NaiveDate,
-    physical_node_id: Uuid,
-    window_ms: u32,
-    has_child_logical_nodes: bool,
-    per_logical_node: HashMap<Uuid, (i64, i64)>,
-    totals: UserSampleTotals,
+    end_user_per_node: EndUserPerNodeTotals,
 ) -> Result<(), sqlx::Error> {
-    if !has_child_logical_nodes {
-        if totals.node_uplink > 0 || totals.node_downlink > 0 {
-            upsert_node_monthly(
-                tx,
-                stat_month,
-                physical_node_id,
-                totals.node_uplink,
-                totals.node_downlink,
-                totals.node_peak_up,
-                totals.node_peak_down,
-            )
-            .await?;
+    for (target_node_id, (up, down, peak_up, peak_down)) in end_user_per_node {
+        if up > 0 || down > 0 {
+            upsert_node_monthly(tx, stat_month, target_node_id, up, down, peak_up, peak_down)
+                .await?;
         }
-        return Ok(());
     }
-
-    if !per_logical_node.is_empty() {
-        for (logical_id, (up, down)) in per_logical_node {
-            if up > 0 || down > 0 {
-                let peak_up = bps_from_bytes(up, window_ms);
-                let peak_down = bps_from_bytes(down, window_ms);
-                upsert_node_monthly(tx, stat_month, logical_id, up, down, peak_up, peak_down)
-                    .await?;
-            }
-        }
-        return Ok(());
-    }
-
-    if !totals.fallback_per_logical_node.is_empty() {
-        for (logical_id, (up, down, peak_up, peak_down)) in totals.fallback_per_logical_node {
-            if up > 0 || down > 0 {
-                upsert_node_monthly(tx, stat_month, logical_id, up, down, peak_up, peak_down)
-                    .await?;
-            }
-        }
-        return Ok(());
-    }
-
-    if totals.node_uplink > 0 || totals.node_downlink > 0 {
-        upsert_node_monthly(
-            tx,
-            stat_month,
-            physical_node_id,
-            totals.node_uplink,
-            totals.node_downlink,
-            totals.node_peak_up,
-            totals.node_peak_down,
-        )
-        .await?;
-    }
-
     Ok(())
 }
 
-/// Resolved user, inbound-owner, and family-grant lookup maps for telemetry ingestion.
+/// Resolved user, inbound-owner, session-node, and family-grant lookup maps for telemetry ingestion.
 struct TelemetryLookups {
-    /// `proxy_username -> user_id`.
-    user_map: HashMap<String, Uuid>,
+    /// `proxy_username -> (user_id, is_end_user)`.
+    user_map: HashMap<String, (Uuid, bool)>,
     /// `inbound_tag -> owning_node_id` (physical or logical child).
     owner_map: HashMap<String, Uuid>,
     /// `user_id -> granted node IDs within the physical host family`.
     user_family_grants: HashMap<Uuid, Vec<Uuid>>,
+    /// `user_id -> recently active session node IDs within the physical host family`.
+    user_recent_session_nodes: HashMap<Uuid, Vec<Uuid>>,
     /// Whether this physical host has any child logical nodes.
     has_child_logical_nodes: bool,
-}
-
-/// Computes instantaneous bytes/sec rate from byte delta and reporting window duration.
-fn bps_from_bytes(bytes: i64, window_ms: u32) -> i64 {
-    i64::try_from((i128::from(bytes.max(0)) * 1000) / i128::from(window_ms.max(1)))
-        .unwrap_or(i64::MAX)
 }
 
 /// Splits `total` proportionally across `(node_id, weight)` pairs with exact byte conservation.
@@ -382,12 +331,73 @@ fn split_bytes_proportionally(total: i64, weights: &[(Uuid, i64)]) -> Vec<(Uuid,
     out
 }
 
+/// Selects the candidate node(s) in a host family that should receive a user's traffic sample.
+fn select_candidate_traffic_nodes(
+    physical_node_id: Uuid,
+    granted_family_nodes: &[Uuid],
+    active_session_nodes: &[Uuid],
+    per_logical_node: &HashMap<Uuid, (i64, i64)>,
+) -> Vec<Uuid> {
+    let scoped_nodes: Vec<Uuid> = if active_session_nodes.is_empty() {
+        granted_family_nodes.to_vec()
+    } else if granted_family_nodes.is_empty() {
+        active_session_nodes.to_vec()
+    } else {
+        let intersection: Vec<Uuid> = granted_family_nodes
+            .iter()
+            .copied()
+            .filter(|nid| active_session_nodes.contains(nid))
+            .collect();
+        if intersection.is_empty() {
+            active_session_nodes.to_vec()
+        } else {
+            intersection
+        }
+    };
+
+    if scoped_nodes.len() == 1 {
+        return scoped_nodes;
+    }
+
+    if scoped_nodes.is_empty() {
+        let active: Vec<Uuid> = per_logical_node
+            .iter()
+            .filter_map(|(&nid, &(u, d))| (u > 0 || d > 0).then_some(nid))
+            .collect();
+        return if active.is_empty() {
+            vec![physical_node_id]
+        } else {
+            active
+        };
+    }
+
+    let active: Vec<Uuid> = scoped_nodes
+        .iter()
+        .copied()
+        .filter(|nid| {
+            per_logical_node
+                .get(nid)
+                .is_some_and(|&(u, d)| u > 0 || d > 0)
+        })
+        .collect();
+    if !active.is_empty() {
+        active
+    } else if !active_session_nodes.is_empty() {
+        scoped_nodes
+    } else if scoped_nodes.contains(&physical_node_id) {
+        vec![physical_node_id]
+    } else {
+        vec![scoped_nodes[0]]
+    }
+}
+
 /// Distributes a user's traffic sample across the appropriate physical/logical node(s).
 #[expect(clippy::too_many_arguments)]
 fn distribute_user_traffic_to_nodes(
     physical_node_id: Uuid,
     has_child_logical_nodes: bool,
     granted_family_nodes: &[Uuid],
+    active_session_nodes: &[Uuid],
     per_logical_node: &HashMap<Uuid, (i64, i64)>,
     up: i64,
     down: i64,
@@ -398,37 +408,12 @@ fn distribute_user_traffic_to_nodes(
         return vec![(physical_node_id, up, down, up_bps, down_bps)];
     }
 
-    if granted_family_nodes.len() == 1 {
-        return vec![(granted_family_nodes[0], up, down, up_bps, down_bps)];
-    }
-
-    let candidate_nodes: Vec<Uuid> = if granted_family_nodes.is_empty() {
-        let active: Vec<Uuid> = per_logical_node
-            .iter()
-            .filter_map(|(&nid, &(u, d))| (u > 0 || d > 0).then_some(nid))
-            .collect();
-        if active.is_empty() {
-            return vec![(physical_node_id, up, down, up_bps, down_bps)];
-        }
-        active
-    } else {
-        let active: Vec<Uuid> = granted_family_nodes
-            .iter()
-            .copied()
-            .filter(|nid| {
-                per_logical_node
-                    .get(nid)
-                    .is_some_and(|&(u, d)| u > 0 || d > 0)
-            })
-            .collect();
-        if !active.is_empty() {
-            active
-        } else if granted_family_nodes.contains(&physical_node_id) {
-            return vec![(physical_node_id, up, down, up_bps, down_bps)];
-        } else {
-            return vec![(granted_family_nodes[0], up, down, up_bps, down_bps)];
-        }
-    };
+    let candidate_nodes = select_candidate_traffic_nodes(
+        physical_node_id,
+        granted_family_nodes,
+        active_session_nodes,
+        per_logical_node,
+    );
 
     if candidate_nodes.len() == 1 {
         return vec![(candidate_nodes[0], up, down, up_bps, down_bps)];
@@ -506,9 +491,9 @@ async fn load_telemetry_lookups(
     let user_rows = if usernames.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as::<_, (Uuid, String)>(
+        sqlx::query_as::<_, (Uuid, String, bool)>(
             r"
-            SELECT id, proxy_username
+            SELECT id, proxy_username, (account_type = 'user') AS is_end_user
             FROM users
             WHERE proxy_username = ANY($1)
             ORDER BY (deleted_at IS NULL) ASC, deleted_at ASC NULLS LAST
@@ -518,8 +503,10 @@ async fn load_telemetry_lookups(
         .fetch_all(&mut **tx)
         .await?
     };
-    let user_map: HashMap<String, Uuid> =
-        user_rows.into_iter().map(|(id, name)| (name, id)).collect();
+    let user_map: HashMap<String, (Uuid, bool)> = user_rows
+        .into_iter()
+        .map(|(id, name, is_end_user)| (name, (id, is_end_user)))
+        .collect();
 
     let child_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM nodes WHERE parent_node_id = $1")
         .bind(node_id)
@@ -545,19 +532,51 @@ async fn load_telemetry_lookups(
     let has_child_logical_nodes =
         !child_ids.is_empty() || owner_map.values().any(|&owner| owner != node_id);
 
-    let user_family_grants = if has_child_logical_nodes && !user_map.is_empty() {
-        let user_ids: Vec<Uuid> = user_map.values().copied().collect();
-        load_family_user_grants(tx, &family_ids, Some(&user_ids)).await?
-    } else {
-        HashMap::new()
-    };
+    let (user_family_grants, user_recent_session_nodes) =
+        if has_child_logical_nodes && !user_map.is_empty() {
+            let user_ids: Vec<Uuid> = user_map.values().map(|&(uid, _)| uid).collect();
+            let grants = load_family_user_grants(tx, &family_ids, Some(&user_ids)).await?;
+            let sessions = load_recent_family_session_nodes(tx, &family_ids, &user_ids).await?;
+            (grants, sessions)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
 
     Ok(TelemetryLookups {
         user_map,
         owner_map,
         user_family_grants,
+        user_recent_session_nodes,
         has_child_logical_nodes,
     })
+}
+
+/// Loads recently active session node IDs per user within a physical host family.
+async fn load_recent_family_session_nodes(
+    tx: &mut Transaction<'_, Postgres>,
+    family_ids: &[Uuid],
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Uuid>>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
+        r"
+        SELECT DISTINCT user_id, node_id
+        FROM user_node_sessions
+        WHERE user_id = ANY($1)
+          AND node_id = ANY($2)
+          AND connection_count > 0
+          AND last_seen_at >= NOW() - INTERVAL '90 seconds'
+        ",
+    )
+    .bind(user_ids)
+    .bind(family_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut out: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (uid, nid) in rows {
+        out.entry(uid).or_default().push(nid);
+    }
+    Ok(out)
 }
 
 /// Loads `user_id -> granted node IDs` within `family_ids` (optionally filtered to `user_ids`).
@@ -781,6 +800,8 @@ async fn upsert_inbound_monthly_and_raw(
 
 /// One-time repair job identifier recorded in `telemetry_repair_jobs`.
 const LOGICAL_NODE_REPAIR_JOB: &str = "repair_logical_node_traffic_v1";
+/// One-time repair job that removes relay double-counting from `node_monthly_traffic`.
+const NODE_MONTHLY_RELAY_REPAIR_JOB: &str = "repair_node_monthly_end_user_v2";
 
 /// Batch size for `UNNEST` array inserts during historical telemetry repair.
 const REPAIR_INSERT_CHUNK_SIZE: usize = 5000;
@@ -821,33 +842,98 @@ pub async fn repair_logical_node_traffic_once(db: &PgPool, stats_tz: Tz) -> AppR
     .execute(&mut *tx)
     .await?;
 
+    if inserted.rows_affected() > 0 {
+        let physical_hosts: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT parent_node_id FROM nodes WHERE parent_node_id IS NOT NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut repaired_families = 0usize;
+        let mut rewritten_rows = 0usize;
+        for physical_id in physical_hosts {
+            let count = repair_physical_host_family(&mut tx, physical_id, stats_tz).await?;
+            if count > 0 {
+                repaired_families += 1;
+                rewritten_rows += count;
+            }
+        }
+
+        tracing::info!(
+            job = LOGICAL_NODE_REPAIR_JOB,
+            repaired_families,
+            rewritten_rows,
+            "historical logical node traffic repair completed"
+        );
+    }
+
+    tx.commit().await?;
+
+    repair_node_monthly_and_relay_sessions_once(db, stats_tz).await?;
+    Ok(())
+}
+
+/// Rebuilds `node_monthly_traffic` exclusively from `account_type = 'user'` raw samples.
+async fn repair_node_monthly_and_relay_sessions_once(db: &PgPool, stats_tz: Tz) -> AppResult<()> {
+    let mut tx: Transaction<'_, Postgres> = db.begin().await?;
+
+    let inserted = sqlx::query(
+        "INSERT INTO telemetry_repair_jobs (job_name) VALUES ($1) ON CONFLICT (job_name) DO NOTHING",
+    )
+    .bind(NODE_MONTHLY_RELAY_REPAIR_JOB)
+    .execute(&mut *tx)
+    .await?;
+
     if inserted.rows_affected() == 0 {
         tx.commit().await?;
         return Ok(());
     }
 
-    let physical_hosts: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT parent_node_id FROM nodes WHERE parent_node_id IS NOT NULL",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
+    let has_raw_samples: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM traffic_samples_raw)")
+            .fetch_one(&mut *tx)
+            .await?;
 
-    let mut repaired_families = 0usize;
-    let mut rewritten_rows = 0usize;
-    for physical_id in physical_hosts {
-        let count = repair_physical_host_family(&mut tx, physical_id, stats_tz).await?;
-        if count > 0 {
-            repaired_families += 1;
-            rewritten_rows += count;
-        }
-    }
+    let rebuilt_rows = if has_raw_samples {
+        sqlx::query("DELETE FROM node_monthly_traffic")
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            r"
+            INSERT INTO node_monthly_traffic (
+                stat_month, node_id, uplink_bytes, downlink_bytes,
+                peak_uplink_bps, peak_downlink_bps, updated_at
+            )
+            SELECT
+                date_trunc('month', r.time AT TIME ZONE $1)::date AS stat_month,
+                r.node_id,
+                COALESCE(SUM(r.uplink_bytes), 0)::bigint,
+                COALESCE(SUM(r.downlink_bytes), 0)::bigint,
+                COALESCE(MAX(r.uplink_bps), 0)::bigint,
+                COALESCE(MAX(r.downlink_bps), 0)::bigint,
+                NOW()
+            FROM traffic_samples_raw r
+            JOIN users u ON u.id = r.user_id
+            WHERE u.account_type = 'user'
+            GROUP BY date_trunc('month', r.time AT TIME ZONE $1)::date, r.node_id
+            HAVING COALESCE(SUM(r.uplink_bytes), 0) > 0
+                OR COALESCE(SUM(r.downlink_bytes), 0) > 0
+            ",
+        )
+        .bind(stats_tz.name())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
 
     tx.commit().await?;
     tracing::info!(
-        job = LOGICAL_NODE_REPAIR_JOB,
-        repaired_families,
-        rewritten_rows,
-        "historical logical node traffic repair completed"
+        job = NODE_MONTHLY_RELAY_REPAIR_JOB,
+        rebuilt_rows,
+        "rebuilt node_monthly_traffic from end-user samples"
     );
     Ok(())
 }
@@ -972,6 +1058,7 @@ fn reattribute_samples_in_memory(
             physical_id,
             true,
             granted,
+            &[],
             per_logical_node,
             row.uplink_bytes,
             row.downlink_bytes,
@@ -1215,6 +1302,7 @@ mod tests {
             physical,
             true,
             &[logical_via],
+            &[],
             &per_node,
             500,
             1500,
@@ -1234,6 +1322,7 @@ mod tests {
             physical,
             true,
             &[physical, logical_via],
+            &[],
             &per_node,
             400,
             1200,
@@ -1241,6 +1330,29 @@ mod tests {
             240,
         );
         assert_eq!(out, vec![(logical_via, 400, 1200, 80, 240)]);
+    }
+
+    #[test]
+    fn distribute_user_traffic_ignores_probe_noise_on_idle_sibling_when_active_inbound_known() {
+        let physical = Uuid::new_v4();
+        let logical_via = Uuid::new_v4();
+        let per_node = HashMap::from([
+            (physical, (14_883, 5_006)),
+            (logical_via, (347_248, 77_867)),
+        ]);
+
+        let out = distribute_user_traffic_to_nodes(
+            physical,
+            true,
+            &[physical, logical_via],
+            &[logical_via],
+            &per_node,
+            347_248,
+            77_867,
+            10_000,
+            2_000,
+        );
+        assert_eq!(out, vec![(logical_via, 347_248, 77_867, 10_000, 2_000)]);
     }
 
     #[test]
@@ -1253,6 +1365,7 @@ mod tests {
             physical,
             true,
             &[physical, logical_via],
+            &[],
             &per_node,
             1001,
             2003,
