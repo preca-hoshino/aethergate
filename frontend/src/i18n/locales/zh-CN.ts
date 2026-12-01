@@ -433,13 +433,13 @@ export const zhCN: TranslationSchema = {
   },
   dataBoard: {
     title: '数据看板',
-    subtitleAdmin: '{{month}} · 全网增量与带宽',
-    subtitleSelf: '{{month}} · 个人增量与带宽',
+    subtitleAdmin: '{{month}} · 全网流量与带宽',
+    subtitleSelf: '{{month}} · 个人流量与带宽',
     monthLabel: '统计月份',
     prevMonth: '上个月',
     nextMonth: '下个月',
     measures: {
-      traffic: '增量流量',
+      traffic: '累计流量',
       bandwidth: '带宽',
     },
     metrics: {
@@ -472,7 +472,7 @@ export const zhCN: TranslationSchema = {
       emptyList: '无匹配项',
     },
     tooltip: {
-      sumTraffic: '合计',
+      sumTraffic: '累计',
       sumPeak: '峰值',
     },
     empty: '{{month}} 暂无数据',

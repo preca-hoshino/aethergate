@@ -431,7 +431,7 @@ export const en = {
   },
   dataBoard: {
     title: 'Data Board',
-    subtitleAdmin: '{{month}} · Hourly Traffic & Bandwidth',
+    subtitleAdmin: '{{month}} · Monthly Traffic & Bandwidth',
     subtitleSelf: '{{month}} · My Traffic & Bandwidth',
     monthLabel: 'Month',
     prevMonth: 'Previous Month',
@@ -470,7 +470,7 @@ export const en = {
       emptyList: 'No matches',
     },
     tooltip: {
-      sumTraffic: 'Total',
+      sumTraffic: 'Cumulative',
       sumPeak: 'Peak',
     },
     empty: 'No data for {{month}}',

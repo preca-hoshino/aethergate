@@ -42,11 +42,16 @@ function DataBoardTooltip({
 
   const displayItems = activeEntries.length > 0 ? activeEntries.slice(0, 12) : payload.slice(0, 6)
 
-  let hourTotalTraffic = 0
+  let cumulativeTotalTraffic = 0
+  for (const item of payload) {
+    if (typeof item.value === 'number') {
+      cumulativeTotalTraffic += item.value
+    }
+  }
+
   let hourPeakSum = 0
   if (perSeries) {
     for (const cell of perSeries.values()) {
-      hourTotalTraffic += cell.trafficBytes
       hourPeakSum += cell.peakBps
     }
   }
@@ -58,7 +63,7 @@ function DataBoardTooltip({
         <span className="text-muted-foreground font-mono">
           {measure === 'bandwidth'
             ? `${t('dataBoard.tooltip.sumPeak')}: ${formatBytesPerSecAsBps(hourPeakSum)}`
-            : `${t('dataBoard.tooltip.sumTraffic')}: ${formatBytes(hourTotalTraffic)}`}
+            : `${t('dataBoard.tooltip.sumTraffic')}: ${formatBytes(cumulativeTotalTraffic)}`}
         </span>
       </div>
       <div className="space-y-1">
@@ -66,14 +71,18 @@ function DataBoardTooltip({
           const sid = String(item.dataKey ?? '')
           const meta = seriesMetaMap.get(sid)
           const cell = perSeries?.get(sid)
+          const numericVal = typeof item.value === 'number' ? item.value : 0
+          const hourlyTraffic = cell?.trafficBytes ?? 0
           const primaryText =
             measure === 'bandwidth'
-              ? formatBytesPerSecAsBps(cell?.peakBps ?? (typeof item.value === 'number' ? item.value : 0))
-              : formatBytes(cell?.trafficBytes ?? (typeof item.value === 'number' ? item.value : 0))
+              ? formatBytesPerSecAsBps(cell?.peakBps ?? numericVal)
+              : formatBytes(numericVal)
           const secondaryText =
             measure === 'bandwidth'
-              ? formatBytes(cell?.trafficBytes ?? 0)
-              : formatBytesPerSecAsBps(cell?.peakBps ?? 0)
+              ? formatBytes(hourlyTraffic)
+              : hourlyTraffic > 0
+                ? `+${formatBytes(hourlyTraffic)}`
+                : null
 
           return (
             <div key={sid} className="flex items-center justify-between gap-4">
@@ -86,7 +95,9 @@ function DataBoardTooltip({
               </div>
               <div className="flex shrink-0 items-center gap-2 font-mono">
                 <span className="font-medium">{primaryText}</span>
-                <span className="text-muted-foreground text-[11px]">({secondaryText})</span>
+                {secondaryText !== null && (
+                  <span className="text-muted-foreground text-[11px]">({secondaryText})</span>
+                )}
               </div>
             </div>
           )

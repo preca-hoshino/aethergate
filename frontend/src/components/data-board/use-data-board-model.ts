@@ -371,6 +371,7 @@ export function useDataBoardModel({
     const nowNextHourMs = Math.ceil(Date.now() / HOUR_MS) * HOUR_MS
     const effectiveEndMs = Math.max(startMs + HOUR_MS, Math.min(endMs, nowNextHourMs))
 
+    const runningTotals = new Map<string, number>()
     const rows: ChartRow[] = []
     for (let ts = startMs; ts < effectiveEndMs; ts += HOUR_MS) {
       const perSeries = aggregated.bucketStatsByTs.get(ts)
@@ -381,7 +382,13 @@ export function useDataBoardModel({
       }
       for (const s of chartSeries) {
         const cell = perSeries?.get(s.id)
-        row[s.id] = measure === 'bandwidth' ? (cell?.peakBps ?? 0) : (cell?.trafficBytes ?? 0)
+        if (measure === 'bandwidth') {
+          row[s.id] = cell?.peakBps ?? 0
+        } else {
+          const nextTotal = (runningTotals.get(s.id) ?? 0) + (cell?.trafficBytes ?? 0)
+          runningTotals.set(s.id, nextTotal)
+          row[s.id] = nextTotal
+        }
       }
       rows.push(row)
     }
