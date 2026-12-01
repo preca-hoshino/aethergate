@@ -677,6 +677,8 @@ struct PresenceUserRow {
     id: Uuid,
     /// Immutable proxy username.
     proxy_username: String,
+    /// Account type (`user` or `relay`).
+    account_type: String,
     /// Optional concurrent device limit (`NULL` = unlimited).
     max_devices: Option<i32>,
     /// Optional concurrent connection limit (`NULL` = unlimited).
@@ -877,11 +879,93 @@ fn add_legacy_user_presence(
     );
 }
 
+/// Subtracts `relay` service-account connections from node-wide totals and inbound counts.
+fn subtract_relay_connections(
+    total_connections: u32,
+    inbound_connections: &HashMap<String, u32>,
+    user_presence: &[UserPresenceReport],
+    relay_usernames: &HashSet<&str>,
+) -> (u32, HashMap<String, u32>) {
+    if relay_usernames.is_empty() {
+        return (total_connections, inbound_connections.clone());
+    }
+
+    let mut relay_total = 0_u32;
+    let mut adjusted_inbounds = inbound_connections.clone();
+    for entry in user_presence {
+        if !relay_usernames.contains(entry.proxy_username.as_str()) {
+            continue;
+        }
+        relay_total = relay_total.saturating_add(entry.active_connections);
+        for inbound in &entry.active_inbounds {
+            if let Some(tag) = inbound.inbound_tag.as_ref()
+                && let Some(cnt) = adjusted_inbounds.get_mut(tag)
+            {
+                *cnt = cnt.saturating_sub(inbound.active_connections);
+            }
+        }
+    }
+
+    (
+        total_connections.saturating_sub(relay_total),
+        adjusted_inbounds,
+    )
+}
+
+/// Counts distinct active end-user (`account_type = 'user'`) accounts per node in a host family.
+fn compute_active_users_per_node(
+    physical_node_id: Uuid,
+    child_ids: &[Uuid],
+    inbound_owners: &HashMap<String, Uuid>,
+    user_presence: &[UserPresenceReport],
+    relay_usernames: &HashSet<&str>,
+) -> HashMap<Uuid, i32> {
+    let mut sets: HashMap<Uuid, HashSet<&str>> =
+        HashMap::with_capacity(child_ids.len().saturating_add(1));
+    sets.insert(physical_node_id, HashSet::new());
+    for &cid in child_ids {
+        sets.insert(cid, HashSet::new());
+    }
+
+    for entry in user_presence {
+        if entry.active_connections == 0 || relay_usernames.contains(entry.proxy_username.as_str())
+        {
+            continue;
+        }
+        if entry.active_inbounds.is_empty() {
+            sets.entry(physical_node_id)
+                .or_default()
+                .insert(entry.proxy_username.as_str());
+            continue;
+        }
+        for inbound in &entry.active_inbounds {
+            if inbound.active_connections == 0 {
+                continue;
+            }
+            let target = inbound
+                .inbound_tag
+                .as_ref()
+                .and_then(|tag| inbound_owners.get(tag))
+                .copied()
+                .unwrap_or(physical_node_id);
+            sets.entry(target)
+                .or_default()
+                .insert(entry.proxy_username.as_str());
+        }
+    }
+
+    sets.into_iter()
+        .map(|(nid, users)| (nid, i32::try_from(users.len()).unwrap_or(i32::MAX)))
+        .collect()
+}
+
 /// Synchronizes live sessions across a physical node and its logical children, then enforces limits.
 async fn sync_user_node_sessions_and_enforce_limits(
     state: &AppState,
     node_id: Uuid,
     user_presence: &[UserPresenceReport],
+    user_by_name: &HashMap<&str, &PresenceUserRow>,
+    inbound_owners: &HashMap<String, Uuid>,
 ) -> AppResult<()> {
     // Presence is reported by the physical agent, while a tagged inbound may belong to a logical
     // child such as "JP-HND-01 via CN-SHA-02". Reset the entire family before applying this snapshot.
@@ -892,42 +976,7 @@ async fn sync_user_node_sessions_and_enforce_limits(
     .execute(&state.db)
     .await?;
 
-    let usernames: Vec<String> = user_presence
-        .iter()
-        .map(|entry| entry.proxy_username.clone())
-        .collect();
-    let resolved_users = if usernames.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_as::<_, PresenceUserRow>(
-            r"
-            SELECT id, proxy_username, max_devices, max_connections
-            FROM users
-            WHERE deleted_at IS NULL
-              AND proxy_username = ANY($1)
-            ",
-        )
-        .bind(&usernames)
-        .fetch_all(&state.db)
-        .await?
-    };
-    let user_by_name: HashMap<&str, &PresenceUserRow> = resolved_users
-        .iter()
-        .map(|u| (u.proxy_username.as_str(), u))
-        .collect();
-
-    let inbound_owners: Vec<(String, Uuid)> = sqlx::query_as(
-        r"
-        SELECT tag, node_id
-        FROM node_inbounds
-        WHERE node_id = $1 OR node_id IN (SELECT id FROM nodes WHERE parent_node_id = $1)
-        ",
-    )
-    .bind(node_id)
-    .fetch_all(&state.db)
-    .await?;
-    let inbound_owners: HashMap<String, Uuid> = inbound_owners.into_iter().collect();
-    let attributed = distribute_user_presence(node_id, &inbound_owners, user_presence);
+    let attributed = distribute_user_presence(node_id, inbound_owners, user_presence);
 
     let mut upsert_user_ids: Vec<Uuid> = Vec::new();
     let mut upsert_node_ids: Vec<Uuid> = Vec::new();
@@ -939,7 +988,9 @@ async fn sync_user_node_sessions_and_enforce_limits(
         let Some(&user) = user_by_name.get(session.proxy_username.as_str()) else {
             continue;
         };
-        if user.max_devices.is_some() || user.max_connections.is_some() {
+        if user.account_type == "user"
+            && (user.max_devices.is_some() || user.max_connections.is_some())
+        {
             limited_users.insert(user.id, user);
         }
         upsert_user_ids.push(user.id);
@@ -1193,8 +1244,67 @@ fn distribute_node_connections(
     result
 }
 
-/// Updates `active_connections` independently for a physical host and any child logical nodes.
-async fn update_node_active_connections(
+/// Updates `active_connections` and `active_users` independently for a physical host and logical children,
+/// excluding `relay` service-account tunnel connections.
+async fn update_node_live_counts(
+    state: &AppState,
+    physical_node_id: Uuid,
+    child_ids: &[Uuid],
+    inbound_owners: &HashMap<String, Uuid>,
+    report: &NodeStatusReport,
+    relay_usernames: &HashSet<&str>,
+) -> AppResult<()> {
+    let (effective_total_conns, effective_inbound_conns) = subtract_relay_connections(
+        report.active_connections,
+        &report.inbound_connections,
+        &report.user_presence,
+        relay_usernames,
+    );
+
+    let per_node_conns = distribute_node_connections(
+        physical_node_id,
+        child_ids,
+        inbound_owners,
+        effective_total_conns,
+        &effective_inbound_conns,
+    );
+    let per_node_users = compute_active_users_per_node(
+        physical_node_id,
+        child_ids,
+        inbound_owners,
+        &report.user_presence,
+        relay_usernames,
+    );
+
+    let mut ids = Vec::with_capacity(per_node_conns.len());
+    let mut counts = Vec::with_capacity(per_node_conns.len());
+    let mut user_counts = Vec::with_capacity(per_node_conns.len());
+    for (nid, cnt) in per_node_conns {
+        ids.push(nid);
+        counts.push(cnt);
+        user_counts.push(per_node_users.get(&nid).copied().unwrap_or(0));
+    }
+
+    sqlx::query(
+        r"
+        UPDATE nodes AS n
+        SET active_connections = v.cnt,
+            active_users = v.users
+        FROM UNNEST($1::uuid[], $2::int4[], $3::int4[]) AS v(id, cnt, users)
+        WHERE n.id = v.id
+        ",
+    )
+    .bind(&ids)
+    .bind(&counts)
+    .bind(&user_counts)
+    .execute(&state.db)
+    .await?;
+
+    Ok(())
+}
+
+/// Applies node-family liveness/connection/session updates from a status report.
+async fn apply_node_status_report(
     state: &AppState,
     physical_node_id: Uuid,
     report: &NodeStatusReport,
@@ -1204,54 +1314,66 @@ async fn update_node_active_connections(
         .fetch_all(&state.db)
         .await?;
 
-    if child_ids.is_empty() {
-        sqlx::query("UPDATE nodes SET active_connections = $2 WHERE id = $1")
-            .bind(physical_node_id)
-            .bind(i32::try_from(report.active_connections).unwrap_or(i32::MAX))
-            .execute(&state.db)
-            .await?;
-        return Ok(());
-    }
+    let inbound_owners_rows: Vec<(String, Uuid)> = sqlx::query_as(
+        r"
+        SELECT tag, node_id
+        FROM node_inbounds
+        WHERE node_id = $1 OR node_id = ANY($2)
+        ",
+    )
+    .bind(physical_node_id)
+    .bind(&child_ids)
+    .fetch_all(&state.db)
+    .await?;
+    let inbound_owners: HashMap<String, Uuid> = inbound_owners_rows.into_iter().collect();
 
-    let inbound_owners: Vec<(String, Uuid)> = if report.inbound_connections.is_empty() {
+    let usernames: Vec<String> = report
+        .user_presence
+        .iter()
+        .map(|entry| entry.proxy_username.clone())
+        .collect();
+    let resolved_users = if usernames.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as(
+        sqlx::query_as::<_, PresenceUserRow>(
             r"
-            SELECT tag, node_id
-            FROM node_inbounds
-            WHERE node_id = $1 OR node_id = ANY($2)
+            SELECT id, proxy_username, account_type, max_devices, max_connections
+            FROM users
+            WHERE deleted_at IS NULL
+              AND proxy_username = ANY($1)
             ",
         )
-        .bind(physical_node_id)
-        .bind(&child_ids)
+        .bind(&usernames)
         .fetch_all(&state.db)
         .await?
     };
+    let user_by_name: HashMap<&str, &PresenceUserRow> = resolved_users
+        .iter()
+        .map(|u| (u.proxy_username.as_str(), u))
+        .collect();
+    let relay_usernames: HashSet<&str> = resolved_users
+        .iter()
+        .filter(|u| u.account_type != "user")
+        .map(|u| u.proxy_username.as_str())
+        .collect();
 
-    let owner_map: HashMap<String, Uuid> = inbound_owners.into_iter().collect();
-    let per_node = distribute_node_connections(
+    update_node_live_counts(
+        state,
         physical_node_id,
         &child_ids,
-        &owner_map,
-        report.active_connections,
-        &report.inbound_connections,
-    );
-    let (ids, counts): (Vec<Uuid>, Vec<i32>) = per_node.into_iter().unzip();
-    sqlx::query(
-        r"
-        UPDATE nodes AS n
-        SET active_connections = v.cnt
-        FROM UNNEST($1::uuid[], $2::int4[]) AS v(id, cnt)
-        WHERE n.id = v.id
-        ",
+        &inbound_owners,
+        report,
+        &relay_usernames,
     )
-    .bind(&ids)
-    .bind(&counts)
-    .execute(&state.db)
     .await?;
-
-    Ok(())
+    sync_user_node_sessions_and_enforce_limits(
+        state,
+        physical_node_id,
+        &report.user_presence,
+        &user_by_name,
+        &inbound_owners,
+    )
+    .await
 }
 
 /// `POST /api/open/v1/report/status` - returns `204 No Content` when idle or `200 OK` with actions.
@@ -1281,8 +1403,7 @@ pub async fn open_report_status(
             cpu_pct = CASE WHEN id = $1 THEN $5 ELSE cpu_pct END,
             mem_pct = CASE WHEN id = $1 THEN $6 ELSE mem_pct END,
             mem_used_mib = CASE WHEN id = $1 THEN $7 ELSE mem_used_mib END,
-            active_users = CASE WHEN id = $1 THEN $8 ELSE active_users END,
-            uptime_secs = $9,
+            uptime_secs = $8,
             last_seen_at = NOW(),
             updated_at = NOW()
         WHERE id = $1 OR parent_node_id = $1
@@ -1295,13 +1416,11 @@ pub async fn open_report_status(
     .bind(report.cpu_pct)
     .bind(report.mem_pct)
     .bind(i32::try_from(report.mem_used_mib).unwrap_or(i32::MAX))
-    .bind(i32::try_from(report.active_users).unwrap_or(i32::MAX))
     .bind(i64::try_from(report.uptime_secs).unwrap_or(i64::MAX))
     .execute(&state.db)
     .await?;
 
-    update_node_active_connections(&state, node.id, &report).await?;
-    sync_user_node_sessions_and_enforce_limits(&state, node.id, &report.user_presence).await?;
+    apply_node_status_report(&state, node.id, &report).await?;
 
     state.mark_ws_dirty();
 
@@ -1608,5 +1727,66 @@ mod tests {
                 target_inbounds: None,
             })
         );
+    }
+
+    #[test]
+    fn relay_connections_are_excluded_from_node_live_counts() {
+        let physical = Uuid::new_v4();
+        let logical_via = Uuid::new_v4();
+        let inbound_owners = HashMap::from([
+            ("in-hy2-443".to_owned(), physical),
+            ("in-vless-443".to_owned(), physical),
+            ("in-hy2-relay".to_owned(), logical_via),
+        ]);
+        let inbound_conns = HashMap::from([
+            ("in-hy2-443".to_owned(), 40),
+            ("in-vless-443".to_owned(), 30),
+        ]);
+        let presence = vec![
+            UserPresenceReport {
+                proxy_username: "ag_relay".to_owned(),
+                active_connections: 38,
+                active_ips: Vec::new(),
+                active_inbounds: vec![UserInboundPresence {
+                    inbound_tag: Some("in-hy2-443".to_owned()),
+                    active_connections: 38,
+                    active_ips: Vec::new(),
+                }],
+            },
+            UserPresenceReport {
+                proxy_username: "ag_alice".to_owned(),
+                active_connections: 32,
+                active_ips: Vec::new(),
+                active_inbounds: vec![
+                    UserInboundPresence {
+                        inbound_tag: Some("in-hy2-443".to_owned()),
+                        active_connections: 2,
+                        active_ips: Vec::new(),
+                    },
+                    UserInboundPresence {
+                        inbound_tag: Some("in-vless-443".to_owned()),
+                        active_connections: 30,
+                        active_ips: Vec::new(),
+                    },
+                ],
+            },
+        ];
+        let relays = HashSet::from(["ag_relay"]);
+
+        let (eff_total, eff_inbounds) =
+            subtract_relay_connections(70, &inbound_conns, &presence, &relays);
+        assert_eq!(eff_total, 32);
+        assert_eq!(eff_inbounds.get("in-hy2-443"), Some(&2));
+        assert_eq!(eff_inbounds.get("in-vless-443"), Some(&30));
+
+        let active_users = compute_active_users_per_node(
+            physical,
+            &[logical_via],
+            &inbound_owners,
+            &presence,
+            &relays,
+        );
+        assert_eq!(active_users.get(&physical), Some(&1));
+        assert_eq!(active_users.get(&logical_via), Some(&0));
     }
 }

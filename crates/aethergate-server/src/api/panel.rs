@@ -1488,8 +1488,8 @@ pub async fn list_users(
             ), 0) AS granted_node_count,
             COALESCE(sess.active_devices, 0) AS active_devices,
             COALESCE(sess.active_connections, 0) AS active_connections,
-            CASE WHEN u.account_type = 'user' THEN COALESCE(umt.uplink_bytes, 0) ELSE 0 END AS month_uplink_bytes,
-            CASE WHEN u.account_type = 'user' THEN COALESCE(umt.downlink_bytes, 0) ELSE 0 END AS month_downlink_bytes
+            COALESCE(umt.uplink_bytes, 0) AS month_uplink_bytes,
+            COALESCE(umt.downlink_bytes, 0) AS month_downlink_bytes
         FROM users u
         LEFT JOIN user_monthly_traffic umt
             ON umt.user_id = u.id AND umt.stat_month = $1
