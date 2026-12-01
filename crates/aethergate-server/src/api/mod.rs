@@ -99,8 +99,8 @@ pub fn build_router(state: AppState) -> Router {
             get(panel::get_analytics_timeseries),
         )
         .route(
-            "/analytics/users-timeseries",
-            get(panel::get_analytics_users_timeseries),
+            "/analytics/data-board",
+            get(panel::get_analytics_data_board),
         )
         .route("/audit-logs", get(panel::list_audit_logs))
         .route("/portal/summary", get(panel::get_portal_summary))

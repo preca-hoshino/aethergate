@@ -3014,9 +3014,9 @@ pub async fn get_analytics_timeseries(
     Ok(Json(rows))
 }
 
-/// User metadata and monthly totals for `GET /api/v1/analytics/users-timeseries`.
+/// User metadata and monthly totals for `GET /api/v1/analytics/data-board`.
 #[derive(Debug, Serialize, sqlx::FromRow)]
-pub struct UserTimeSeriesUserDto {
+pub struct DataBoardUserDto {
     /// User UUID.
     pub user_id: Uuid,
     /// Display name.
@@ -3029,46 +3029,87 @@ pub struct UserTimeSeriesUserDto {
     pub total_uplink_bytes: i64,
     /// Total monthly downlink bytes.
     pub total_downlink_bytes: i64,
+    /// Monthly peak uplink rate in bytes/sec.
+    pub peak_uplink_bps: i64,
+    /// Monthly peak downlink rate in bytes/sec.
+    pub peak_downlink_bps: i64,
 }
 
-/// Per-user hourly traffic bucket for `GET /api/v1/analytics/users-timeseries`.
+/// Node metadata and monthly totals for `GET /api/v1/analytics/data-board`.
 #[derive(Debug, Serialize, sqlx::FromRow)]
-pub struct UserTimeSeriesPointDto {
+pub struct DataBoardNodeDto {
+    /// Node UUID.
+    pub node_id: Uuid,
+    /// Node display name.
+    pub node_name: String,
+    /// Node region label.
+    pub region: String,
+    /// Node liveness status (`online`, `offline`, `degraded`).
+    pub status: String,
+    /// Total monthly uplink bytes (global for admin, self-only for user).
+    pub total_uplink_bytes: i64,
+    /// Total monthly downlink bytes (global for admin, self-only for user).
+    pub total_downlink_bytes: i64,
+    /// Monthly peak uplink rate in bytes/sec.
+    pub peak_uplink_bps: i64,
+    /// Monthly peak downlink rate in bytes/sec.
+    pub peak_downlink_bps: i64,
+}
+
+/// Sparse 3D hourly bucket `(bucket, user_id, node_id)` for `GET /api/v1/analytics/data-board`.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct DataBoardPointDto {
     /// Bucket timestamp (UTC, truncated to hour).
     pub bucket: DateTime<Utc>,
     /// User UUID.
     pub user_id: Uuid,
-    /// Uplink bytes during this hour.
+    /// Node UUID.
+    pub node_id: Uuid,
+    /// Uplink bytes increment during this hour.
     pub uplink_bytes: i64,
-    /// Downlink bytes during this hour.
+    /// Downlink bytes increment during this hour.
     pub downlink_bytes: i64,
+    /// Peak uplink rate in bytes/sec observed in this hour.
+    pub peak_uplink_bps: i64,
+    /// Peak downlink rate in bytes/sec observed in this hour.
+    pub peak_downlink_bps: i64,
+    /// Peak combined rate `MAX(uplink_bps + downlink_bps)` in bytes/sec observed in this hour.
+    pub peak_total_bps: i64,
 }
 
-/// Monthly hourly per-user traffic response for `GET /api/v1/analytics/users-timeseries`.
+/// Monthly hourly 3D traffic & bandwidth response for `GET /api/v1/analytics/data-board`.
 #[derive(Debug, Serialize)]
-pub struct UsersMonthlyTimeSeriesDto {
+pub struct DataBoardTimeSeriesDto {
+    /// Visibility scope (`"admin"` or `"self"`).
+    pub scope: &'static str,
     /// Target calendar month (`YYYY-MM-01`).
     pub stat_month: NaiveDate,
     /// Inclusive UTC start of the calendar month in `[stats].timezone`.
     pub start_at: DateTime<Utc>,
     /// Exclusive UTC end of the calendar month in `[stats].timezone`.
     pub end_at: DateTime<Utc>,
-    /// End-user accounts ordered by monthly total traffic descending.
-    pub users: Vec<UserTimeSeriesUserDto>,
-    /// Sparse hourly per-user traffic buckets within `[start_at, end_at)`.
-    pub points: Vec<UserTimeSeriesPointDto>,
+    /// Whether the requesting user's proxy access is enabled.
+    pub proxy_enabled: bool,
+    /// Visible users ordered by monthly total traffic descending.
+    pub users: Vec<DataBoardUserDto>,
+    /// Visible nodes ordered by monthly total traffic descending.
+    pub nodes: Vec<DataBoardNodeDto>,
+    /// Sparse hourly `(user, node)` buckets within `[start_at, end_at)`.
+    pub points: Vec<DataBoardPointDto>,
 }
 
-/// `GET /api/v1/analytics/users-timeseries`
-pub async fn get_analytics_users_timeseries(
-    State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
-    Query(query): Query<MonthQuery>,
-) -> AppResult<Json<UsersMonthlyTimeSeriesDto>> {
-    let stat_month = parse_stat_month(query.month.as_deref(), state.stats_tz)?;
-    let (start_at, end_at) = month_utc_bounds(stat_month, state.stats_tz);
-
-    let users = sqlx::query_as::<_, UserTimeSeriesUserDto>(
+/// Loads full-cluster data board series for administrators.
+async fn load_admin_data_board(
+    state: &AppState,
+    stat_month: NaiveDate,
+    start_at: DateTime<Utc>,
+    end_at: DateTime<Utc>,
+) -> AppResult<(
+    Vec<DataBoardUserDto>,
+    Vec<DataBoardNodeDto>,
+    Vec<DataBoardPointDto>,
+)> {
+    let users = sqlx::query_as::<_, DataBoardUserDto>(
         r"
         SELECT
             u.id AS user_id,
@@ -3076,7 +3117,9 @@ pub async fn get_analytics_users_timeseries(
             u.proxy_username,
             (u.deleted_at IS NOT NULL) AS is_deleted,
             COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
-            COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes
+            COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes,
+            COALESCE(t.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
+            COALESCE(t.peak_downlink_bps, 0)::bigint AS peak_downlink_bps
         FROM users u
         LEFT JOIN user_monthly_traffic t ON t.user_id = u.id AND t.stat_month = $1
         WHERE u.account_type = 'user'
@@ -3088,20 +3131,45 @@ pub async fn get_analytics_users_timeseries(
     .fetch_all(&state.db)
     .await?;
 
-    let points = sqlx::query_as::<_, UserTimeSeriesPointDto>(
+    let nodes = sqlx::query_as::<_, DataBoardNodeDto>(
+        r"
+        SELECT
+            n.id AS node_id,
+            n.name AS node_name,
+            n.region,
+            n.status,
+            COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
+            COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes,
+            COALESCE(t.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
+            COALESCE(t.peak_downlink_bps, 0)::bigint AS peak_downlink_bps
+        FROM nodes n
+        LEFT JOIN node_monthly_traffic t ON t.node_id = n.id AND t.stat_month = $1
+        ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC, n.name ASC
+        ",
+    )
+    .bind(stat_month)
+    .fetch_all(&state.db)
+    .await?;
+
+    let points = sqlx::query_as::<_, DataBoardPointDto>(
         r"
         SELECT
             date_trunc('hour', r.time) AS bucket,
             r.user_id,
+            r.node_id,
             COALESCE(SUM(r.uplink_bytes), 0)::bigint AS uplink_bytes,
-            COALESCE(SUM(r.downlink_bytes), 0)::bigint AS downlink_bytes
+            COALESCE(SUM(r.downlink_bytes), 0)::bigint AS downlink_bytes,
+            COALESCE(MAX(r.uplink_bps), 0)::bigint AS peak_uplink_bps,
+            COALESCE(MAX(r.downlink_bps), 0)::bigint AS peak_downlink_bps,
+            COALESCE(MAX(r.uplink_bps + r.downlink_bps), 0)::bigint AS peak_total_bps
         FROM traffic_samples_raw r
         JOIN users u ON u.id = r.user_id
         WHERE r.time >= $1
           AND r.time < $2
           AND u.account_type = 'user'
-        GROUP BY bucket, r.user_id
-        ORDER BY bucket ASC, r.user_id ASC
+        GROUP BY bucket, r.user_id, r.node_id
+        HAVING SUM(r.uplink_bytes) > 0 OR SUM(r.downlink_bytes) > 0
+        ORDER BY bucket ASC, r.user_id ASC, r.node_id ASC
         ",
     )
     .bind(start_at)
@@ -3109,11 +3177,135 @@ pub async fn get_analytics_users_timeseries(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(UsersMonthlyTimeSeriesDto {
+    Ok((users, nodes, points))
+}
+
+/// Loads strictly user-scoped data board series for a regular user.
+async fn load_self_data_board(
+    state: &AppState,
+    user_id: Uuid,
+    stat_month: NaiveDate,
+    start_at: DateTime<Utc>,
+    end_at: DateTime<Utc>,
+) -> AppResult<(
+    Vec<DataBoardUserDto>,
+    Vec<DataBoardNodeDto>,
+    Vec<DataBoardPointDto>,
+)> {
+    let users = sqlx::query_as::<_, DataBoardUserDto>(
+        r"
+        SELECT
+            u.id AS user_id,
+            u.display_name,
+            u.proxy_username,
+            (u.deleted_at IS NOT NULL) AS is_deleted,
+            COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
+            COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes,
+            COALESCE(t.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
+            COALESCE(t.peak_downlink_bps, 0)::bigint AS peak_downlink_bps
+        FROM users u
+        LEFT JOIN user_monthly_traffic t ON t.user_id = u.id AND t.stat_month = $1
+        WHERE u.id = $2
+        ",
+    )
+    .bind(stat_month)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let nodes = sqlx::query_as::<_, DataBoardNodeDto>(
+        r"
+        SELECT
+            n.id AS node_id,
+            n.name AS node_name,
+            n.region,
+            n.status,
+            COALESCE(unm.uplink_bytes, 0)::bigint AS total_uplink_bytes,
+            COALESCE(unm.downlink_bytes, 0)::bigint AS total_downlink_bytes,
+            COALESCE(unm.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
+            COALESCE(unm.peak_downlink_bps, 0)::bigint AS peak_downlink_bps
+        FROM nodes n
+        LEFT JOIN user_node_monthly_traffic unm
+            ON unm.node_id = n.id AND unm.user_id = $1 AND unm.stat_month = $2
+        WHERE n.id IN (
+            SELECT node_id FROM user_node_grants WHERE user_id = $1
+            UNION
+            SELECT ngm.node_id
+            FROM user_node_group_grants ungg
+            JOIN node_group_members ngm ON ngm.group_id = ungg.group_id
+            WHERE ungg.user_id = $1
+            UNION
+            SELECT node_id
+            FROM user_node_monthly_traffic
+            WHERE user_id = $1 AND stat_month = $2
+        )
+        ORDER BY (COALESCE(unm.uplink_bytes, 0) + COALESCE(unm.downlink_bytes, 0)) DESC, n.name ASC
+        ",
+    )
+    .bind(user_id)
+    .bind(stat_month)
+    .fetch_all(&state.db)
+    .await?;
+
+    let points = sqlx::query_as::<_, DataBoardPointDto>(
+        r"
+        SELECT
+            date_trunc('hour', r.time) AS bucket,
+            r.user_id,
+            r.node_id,
+            COALESCE(SUM(r.uplink_bytes), 0)::bigint AS uplink_bytes,
+            COALESCE(SUM(r.downlink_bytes), 0)::bigint AS downlink_bytes,
+            COALESCE(MAX(r.uplink_bps), 0)::bigint AS peak_uplink_bps,
+            COALESCE(MAX(r.downlink_bps), 0)::bigint AS peak_downlink_bps,
+            COALESCE(MAX(r.uplink_bps + r.downlink_bps), 0)::bigint AS peak_total_bps
+        FROM traffic_samples_raw r
+        WHERE r.user_id = $3
+          AND r.time >= $1
+          AND r.time < $2
+        GROUP BY bucket, r.user_id, r.node_id
+        HAVING SUM(r.uplink_bytes) > 0 OR SUM(r.downlink_bytes) > 0
+        ORDER BY bucket ASC, r.node_id ASC
+        ",
+    )
+    .bind(start_at)
+    .bind(end_at)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok((users, nodes, points))
+}
+
+/// Maps an authenticated user's role to the data board visibility scope.
+#[must_use]
+fn data_board_scope_for_role(role: &str) -> &'static str {
+    if role == "admin" { "admin" } else { "self" }
+}
+
+/// `GET /api/v1/analytics/data-board` - returns role-scoped hourly traffic & bandwidth data.
+pub async fn get_analytics_data_board(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Query(query): Query<MonthQuery>,
+) -> AppResult<Json<DataBoardTimeSeriesDto>> {
+    let stat_month = parse_stat_month(query.month.as_deref(), state.stats_tz)?;
+    let (start_at, end_at) = month_utc_bounds(stat_month, state.stats_tz);
+    let scope = data_board_scope_for_role(&user.role);
+
+    let (users, nodes, points) = if scope == "admin" {
+        load_admin_data_board(&state, stat_month, start_at, end_at).await?
+    } else {
+        load_self_data_board(&state, user.id, stat_month, start_at, end_at).await?
+    };
+
+    Ok(Json(DataBoardTimeSeriesDto {
+        scope,
         stat_month,
         start_at,
         end_at,
+        proxy_enabled: user.proxy_enabled,
         users,
+        nodes,
         points,
     }))
 }
@@ -3401,5 +3593,12 @@ mod tests {
         );
         assert_eq!(normalize_kick_client_ip("example.com"), None);
         assert_eq!(normalize_kick_client_ip(""), None);
+    }
+
+    #[test]
+    fn data_board_scope_restricts_non_admin_to_self() {
+        assert_eq!(data_board_scope_for_role("admin"), "admin");
+        assert_eq!(data_board_scope_for_role("user"), "self");
+        assert_eq!(data_board_scope_for_role(""), "self");
     }
 }
