@@ -176,8 +176,10 @@ jobs:
             # Bound each pull so an unresponsive registry cannot consume the entire deployment job.
             # The running container and .env remain untouched until one registry has supplied the image.
             PULL_SUCCESS=false
-            MAX_PULL_ATTEMPTS=2
+            MAX_PULL_ATTEMPTS=1
+            MAX_FALLBACK_ATTEMPTS=1
             PULL_TIMEOUT_SECONDS=180
+            FALLBACK_PULL_TIMEOUT_SECONDS=900
             for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
               echo "Pulling server image ${IMAGE_REF} (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
               if AETHERGATE_TAG="${TARGET_TAG}" timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-server; then
@@ -193,15 +195,15 @@ jobs:
 
             if [ "${PULL_SUCCESS}" != "true" ] && [ -n "${FALLBACK_IMAGE}" ]; then
               echo "Primary registry unavailable; trying fallback image ${FALLBACK_IMAGE}..." >&2
-              for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
-                echo "Pulling fallback image (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
-                if timeout "${PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}"; then
+              for attempt in $(seq 1 ${MAX_FALLBACK_ATTEMPTS}); do
+                echo "Pulling fallback image (attempt ${attempt}/${MAX_FALLBACK_ATTEMPTS}, timeout ${FALLBACK_PULL_TIMEOUT_SECONDS}s)..."
+                if timeout "${FALLBACK_PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}"; then
                   if docker tag "${FALLBACK_IMAGE}" "${IMAGE_REF}"; then
                     PULL_SUCCESS=true
                     break
                   fi
                 fi
-                if [ "${attempt}" -lt "${MAX_PULL_ATTEMPTS}" ]; then
+                if [ "${attempt}" -lt "${MAX_FALLBACK_ATTEMPTS}" ]; then
                   BACKOFF=$((attempt * 15))
                   echo "Fallback pull failed; retrying in ${BACKOFF}s..." >&2
                   sleep "${BACKOFF}"
@@ -214,6 +216,14 @@ jobs:
               echo "Aborting deployment without modifying .env or interrupting running server (${PREV_TAG})." >&2
               exit 1
             fi
+
+            ACTUAL_IMAGE_COMMIT=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "${IMAGE_REF}" 2>/dev/null || true)
+            if [ "${ACTUAL_IMAGE_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+              echo "Server image revision mismatch before deployment: expected ${EXPECTED_COMMIT}, got ${ACTUAL_IMAGE_COMMIT:-<missing>}" >&2
+              echo "Aborting without modifying .env or interrupting running server (${PREV_TAG})." >&2
+              exit 1
+            fi
+            echo "Server image revision verified before deployment: ${ACTUAL_IMAGE_COMMIT}"
 
             # 3. Switch tag and recreate container with retry
             echo "Switching .env tag to ${TARGET_TAG}..."
@@ -257,7 +267,8 @@ jobs:
             done
 
             if [ "$PROBE_SUCCESS" = "true" ] && [ -n "${EXPECTED_COMMIT}" ]; then
-              ACTUAL_COMMIT=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' aethergate-server 2>/dev/null || true)
+              CONTAINER_ID=$(docker compose -f "${COMPOSE_FILE}" ps -q aethergate-server | head -n 1)
+              ACTUAL_COMMIT=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "${CONTAINER_ID}" 2>/dev/null || true)
               if [ "${ACTUAL_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
                 PROBE_SUCCESS=false
                 echo "Server image revision mismatch: expected ${EXPECTED_COMMIT}, got ${ACTUAL_COMMIT:-<missing>}" >&2
@@ -273,14 +284,9 @@ jobs:
             fi
 
             # 5. Probe failed -> automated rollback to previous tag with retries
-            echo "Health probe failed after ${MAX_PROBES} attempts! Rolling back to ${PREV_TAG}..." >&2
+            echo "Health or image revision verification failed; rolling back to ${PREV_TAG}..." >&2
             set_tag "${PREV_TAG}"
-            for rb_attempt in 1 2 3; do
-              if timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-server; then
-                break
-              fi
-              sleep 5
-            done
+            # The old image remains cached locally after the new tag was pulled; avoid another registry dependency.
             for rb_up in 1 2 3; do
               if docker compose -f "${COMPOSE_FILE}" up -d aethergate-server; then
                 break

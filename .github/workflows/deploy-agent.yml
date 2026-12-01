@@ -293,8 +293,10 @@ jobs:
             # Bound every pull, try the configured mirror first, then the canonical GHCR registry.
             # No running container or tag file is changed until the new image is present locally.
             PULL_OK=0
-            MAX_PULL_ATTEMPTS=2
+            MAX_PULL_ATTEMPTS=1
+            MAX_FALLBACK_ATTEMPTS=1
             PULL_TIMEOUT_SECONDS=180
+            FALLBACK_PULL_TIMEOUT_SECONDS=900
             for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
               echo "Pulling agent image ${IMAGE_REF} (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
               if AETHERGATE_TAG="${TARGET_TAG}" timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
@@ -310,15 +312,15 @@ jobs:
 
             if [ "${PULL_OK}" -ne 1 ] && [ -n "${FALLBACK_IMAGE}" ]; then
               echo "Primary registry unavailable; trying fallback image ${FALLBACK_IMAGE}..." >&2
-              for attempt in $(seq 1 ${MAX_PULL_ATTEMPTS}); do
-                echo "Pulling fallback image (attempt ${attempt}/${MAX_PULL_ATTEMPTS}, timeout ${PULL_TIMEOUT_SECONDS}s)..."
-                if timeout "${PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}"; then
+              for attempt in $(seq 1 ${MAX_FALLBACK_ATTEMPTS}); do
+                echo "Pulling fallback image (attempt ${attempt}/${MAX_FALLBACK_ATTEMPTS}, timeout ${FALLBACK_PULL_TIMEOUT_SECONDS}s)..."
+                if timeout "${FALLBACK_PULL_TIMEOUT_SECONDS}s" docker pull "${FALLBACK_IMAGE}"; then
                   if docker tag "${FALLBACK_IMAGE}" "${IMAGE_REF}"; then
                     PULL_OK=1
                     break
                   fi
                 fi
-                if [ "${attempt}" -lt "${MAX_PULL_ATTEMPTS}" ]; then
+                if [ "${attempt}" -lt "${MAX_FALLBACK_ATTEMPTS}" ]; then
                   BACKOFF=$((attempt * 15))
                   echo "Fallback pull failed; retrying in ${BACKOFF}s..." >&2
                   sleep "${BACKOFF}"
@@ -329,6 +331,14 @@ jobs:
               echo "Failed to pull agent image ${IMAGE_REF} from primary and fallback registries; keeping existing container untouched." >&2
               exit 1
             fi
+
+            ACTUAL_IMAGE_COMMIT=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "${IMAGE_REF}" 2>/dev/null || true)
+            if [ "${ACTUAL_IMAGE_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+              echo "Agent image revision mismatch before deployment: expected ${EXPECTED_COMMIT}, got ${ACTUAL_IMAGE_COMMIT:-<missing>}" >&2
+              echo "Aborting without modifying .env or interrupting the running agent (${PREV_TAG})." >&2
+              exit 1
+            fi
+            echo "Agent image revision verified before deployment: ${ACTUAL_IMAGE_COMMIT}"
 
             # 2. Switch tag and recreate container with retry
             set_tag "${TARGET_TAG}"
@@ -396,17 +406,12 @@ jobs:
               exit 0
             fi
 
-            # 4. Rollback on failure with retries
+            # 4. Rollback to the previous image, which is still cached locally.
             echo "Verification failed (PROBE_OK=${PROBE_OK}, CLASH_READY=${CLASH_READY})! Rolling back to ${PREV_TAG}..." >&2
             set_tag "${PREV_TAG}"
-            for rb_attempt in 1 2 3; do
-              if timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" pull aethergate-agent; then
-                break
-              fi
-              sleep 5
-            done
+            # The previous image is still cached locally; restore it without contacting an unavailable registry.
             for rb_up in 1 2 3; do
-              if docker compose -f "${COMPOSE_FILE}" up -d aethergate-agent; then
+              if timeout "${PULL_TIMEOUT_SECONDS}s" docker compose -f "${COMPOSE_FILE}" up -d aethergate-agent; then
                 break
               fi
               sleep 5
