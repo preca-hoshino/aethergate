@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ColumnDef, type Table as ReactTable } from '@tanstack/react-table'
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Copy,
@@ -21,7 +20,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { currentStatMonth, formatBytes, formatDateTime } from '@/lib/formatters'
+import { currentStatMonth, formatBytes } from '@/lib/formatters'
 import { formatNodeRegionSummary } from '@/lib/region'
 import { cn } from '@/lib/utils'
 import { useLiveMetricsStore } from '@/stores/use-live-metrics-store'
@@ -34,6 +33,7 @@ import {
   DataTableColumnHeader,
   type DataTableFilterConfig,
 } from '@/components/data-table'
+import { LiveSessionsDialog, SessionsCellButton } from '@/components/live-sessions-dialog'
 import { NodeBasicDialog } from '@/components/node-basic-dialog'
 import { RegionFlag } from '@/components/region-flag'
 import { Badge } from '@/components/ui/badge'
@@ -54,7 +54,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 interface BootstrapResult {
   node_id: string
@@ -63,7 +62,7 @@ interface BootstrapResult {
 }
 
 export function NodesPage() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const month = currentStatMonth()
   const liveNodes = useLiveMetricsStore((s) => s.nodes)
   const queryClient = useQueryClient()
@@ -235,6 +234,7 @@ export function NodesPage() {
       },
       {
         id: 'node_type',
+        enableSorting: false,
         accessorFn: (row) => (row.parent_node_id ? 'logical' : 'physical'),
         meta: { label: t('nodes.columns.type') },
         header: ({ column }) => <DataTableColumnHeader column={column} title={t('nodes.columns.type')} />,
@@ -266,6 +266,7 @@ export function NodesPage() {
       },
       {
         accessorKey: 'host',
+        enableSorting: false,
         meta: { label: t('nodes.columns.host') },
         header: ({ column }) => <DataTableColumnHeader column={column} title={t('nodes.columns.host')} />,
         cell: ({ row }) => {
@@ -293,6 +294,7 @@ export function NodesPage() {
       },
       {
         id: 'status',
+        enableSorting: false,
         accessorFn: (row) => liveNodes[row.id]?.status ?? row.status,
         meta: { label: t('nodes.columns.status') },
         header: ({ column }) => <DataTableColumnHeader column={column} title={t('nodes.columns.status')} />,
@@ -344,61 +346,31 @@ export function NodesPage() {
         },
       },
       {
-        id: 'active_devices',
-        accessorFn: (row) => liveNodes[row.id]?.active_devices ?? row.active_devices,
-        meta: { label: t('nodes.columns.activeDevices') },
+        id: 'live_sessions',
+        accessorFn: (row) => {
+          const devices = liveNodes[row.id]?.active_devices ?? row.active_devices
+          const connections = liveNodes[row.id]?.active_connections ?? row.active_connections
+          return devices * 1_000_000 + connections
+        },
+        meta: { label: t('nodes.columns.sessions') },
         header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('nodes.columns.activeDevices')} />
+          <DataTableColumnHeader column={column} title={t('nodes.columns.sessions')} />
         ),
         cell: ({ row }) => {
           const node = row.original
           const devices = liveNodes[node.id]?.active_devices ?? node.active_devices
-          const toneClass =
-            devices > 0
-              ? 'text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
-              : 'text-muted-foreground border-transparent'
-          return (
-            <button
-              type="button"
-              onClick={() => {
-                setSessionTarget(node)
-              }}
-              className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-xs transition-colors hover:bg-muted',
-                toneClass,
-              )}
-              title={t('nodes.sessionsDialog.title', { name: node.name })}
-            >
-              <Laptop className="size-3.5 shrink-0" />
-              <span>{devices}</span>
-            </button>
-          )
-        },
-      },
-      {
-        id: 'active_connections',
-        accessorFn: (row) => liveNodes[row.id]?.active_connections ?? row.active_connections,
-        meta: { label: t('nodes.columns.connections') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('nodes.columns.connections')} />
-        ),
-        cell: ({ row }) => {
-          const node = row.original
           const connections = liveNodes[node.id]?.active_connections ?? node.active_connections
           return (
-            <button
-              type="button"
+            <SessionsCellButton
+              devicesLabel={String(devices)}
+              connectionsLabel={String(connections)}
+              devicesToneClass={devices > 0 ? 'text-foreground' : 'text-muted-foreground'}
+              connectionsToneClass={connections > 0 ? 'text-foreground' : 'text-muted-foreground'}
+              title={t('nodes.sessionsDialog.title', { name: node.name })}
               onClick={() => {
                 setSessionTarget(node)
               }}
-              className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 font-mono text-xs hover:underline',
-                connections > 0 ? 'text-foreground' : 'text-muted-foreground',
-              )}
-            >
-              <Activity className="size-3.5 shrink-0" />
-              <span>{connections}</span>
-            </button>
+            />
           )
         },
       },
@@ -699,81 +671,54 @@ export function NodesPage() {
         }}
       />
 
-      <Dialog
+      <LiveSessionsDialog
         open={sessionTarget !== null}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setSessionTarget(null)
         }}
-      >
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Laptop className="size-4" />
-              <RegionFlag region={sessionTarget?.region ?? ''} />
-              <span>{t('nodes.sessionsDialog.title', { name: sessionTarget?.name ?? '' })}</span>
-            </DialogTitle>
-            <DialogDescription>
-              {sessionTarget ? formatNodeRegionSummary(sessionTarget.region, sessionTarget.location) : ''} ·{' '}
-              {t('nodes.sessionsDialog.desc')}
-            </DialogDescription>
-          </DialogHeader>
-
-          {sessionsLoading ? (
-            <div className="text-muted-foreground py-8 text-center text-sm">{t('common.loading')}</div>
-          ) : nodeSessions.length === 0 ? (
-            <div className="text-muted-foreground rounded-md border py-8 text-center text-sm">
-              {t('nodes.sessionsDialog.empty')}
-            </div>
-          ) : (
-            <div className="max-h-80 overflow-auto rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('nodes.sessionsDialog.user')}</TableHead>
-                    <TableHead>{t('nodes.sessionsDialog.clientIp')}</TableHead>
-                    <TableHead>{t('nodes.sessionsDialog.connections')}</TableHead>
-                    <TableHead>{t('nodes.sessionsDialog.lastSeen')}</TableHead>
-                    <TableHead className="text-right">{t('common.actions')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {nodeSessions.map((sess) => (
-                    <TableRow key={`${sess.user_id}-${sess.client_ip}`}>
-                      <TableCell>
-                        <div className="font-medium">{sess.display_name}</div>
-                        <div className="text-muted-foreground font-mono text-xs">{sess.proxy_username}</div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{sess.client_ip || '—'}</TableCell>
-                      <TableCell className="font-mono text-xs">{sess.connection_count}</TableCell>
-                      <TableCell className="text-muted-foreground text-xs">
-                        {formatDateTime(sess.last_seen_at, i18n.language)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={!sess.client_ip || kickSessionMutation.isPending}
-                          onClick={() => {
-                            if (sessionTarget && sess.client_ip) {
-                              kickSessionMutation.mutate({
-                                userId: sess.user_id,
-                                nodeId: sessionTarget.id,
-                                clientIp: sess.client_ip,
-                              })
-                            }
-                          }}
-                        >
-                          {t('nodes.sessionsDialog.kickIp')}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+        title={
+          <>
+            <Laptop className="size-4 shrink-0" />
+            <RegionFlag region={sessionTarget?.region ?? ''} />
+            <span className="truncate">{t('nodes.sessionsDialog.title', { name: sessionTarget?.name ?? '' })}</span>
+          </>
+        }
+        description={
+          <>
+            {sessionTarget ? formatNodeRegionSummary(sessionTarget.region, sessionTarget.location) : ''} ·{' '}
+            {t('nodes.sessionsDialog.desc')}
+          </>
+        }
+        isLoading={sessionsLoading}
+        loadingLabel={t('common.loading')}
+        emptyLabel={t('nodes.sessionsDialog.empty')}
+        doneLabel={t('common.done')}
+        primaryColumnLabel={t('nodes.sessionsDialog.user')}
+        clientIpLabel={t('nodes.sessionsDialog.clientIp')}
+        connectionsLabel={t('nodes.sessionsDialog.connections')}
+        lastSeenLabel={t('nodes.sessionsDialog.lastSeen')}
+        actionsLabel={t('common.actions')}
+        kickLabel={t('nodes.sessionsDialog.kickIp')}
+        isKicking={kickSessionMutation.isPending}
+        rows={nodeSessions.map((sess) => ({
+          key: `${sess.user_id}-${sess.client_ip}`,
+          primaryTitle: sess.display_name,
+          primarySubtitle: sess.proxy_username,
+          clientIp: sess.client_ip,
+          connectionCount: sess.connection_count,
+          lastSeenAt: sess.last_seen_at,
+          canKick: Boolean(sess.client_ip),
+          onKick: () => {
+            if (sessionTarget && sess.client_ip) {
+              kickSessionMutation.mutate({
+                userId: sess.user_id,
+                nodeId: sessionTarget.id,
+                clientIp: sess.client_ip,
+              })
+            }
+          },
+        }))}
+      />
     </div>
   )
 }
