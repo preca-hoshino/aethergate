@@ -218,9 +218,7 @@ export function NodesPage() {
           const node = row.original
           return (
             <div className="flex items-center gap-2.5">
-              <div className="bg-muted/60 flex size-8 shrink-0 items-center justify-center rounded-md border text-lg">
-                <RegionFlag region={node.region} showFallback />
-              </div>
+              <RegionFlag region={node.region} className="text-xl" showFallback />
               <div className="min-w-0">
                 <div className="truncate font-medium">
                   <Link to="/nodes/$nodeId" params={{ nodeId: node.id }} className="hover:underline">
