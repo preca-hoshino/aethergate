@@ -17,6 +17,7 @@ const SPA_ROUTE_PREFIXES: &[&str] = &[
     "sign-in",
     "nodes",
     "node-groups",
+    "rules",
     "users",
     "data-board",
     "audit-logs",
@@ -119,6 +120,7 @@ mod tests {
     fn spa_whitelist_rejects_scanner_probes() {
         assert!(is_allowed_spa_route(""));
         assert!(is_allowed_spa_route("/nodes/123"));
+        assert!(is_allowed_spa_route("rules"));
         assert!(is_allowed_spa_route("data-board"));
         assert!(!is_allowed_spa_route("analytics"));
         assert!(is_allowed_spa_route("sign-in"));
