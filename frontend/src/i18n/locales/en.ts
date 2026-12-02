@@ -451,6 +451,7 @@ export const en = {
     },
     sessionsDialog: {
       title: 'Active Devices & Connections · {{name}}',
+      dialogTitle: 'Active Devices & Connections',
       desc: 'Active client source IPs and connection counts observed across online nodes in the last 90 seconds.',
       node: 'Node',
       clientIp: 'Client IP',

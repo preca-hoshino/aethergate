@@ -37,9 +37,9 @@ import {
   DataTableColumnHeader,
   type DataTableFilterConfig,
 } from '@/components/data-table'
+import { NodeSummaryCell, UserSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, SessionsCellButton } from '@/components/live-sessions-dialog'
 import { RegionFlag } from '@/components/region-flag'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -404,18 +404,11 @@ export function UsersPage() {
         cell: ({ row }) => {
           const u = row.original
           return (
-            <div className="flex items-center gap-2.5">
-              <Avatar className="size-7">
-                <AvatarImage src={u.avatar_url ?? undefined} alt={u.display_name} referrerPolicy="no-referrer" />
-                <AvatarFallback className="text-[10px]">
-                  {u.display_name.slice(0, 2).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
-              <div className="min-w-0">
-                <div className="truncate font-medium">{u.display_name}</div>
-                <div className="text-muted-foreground truncate text-xs">{u.email ?? '—'}</div>
-              </div>
-            </div>
+            <UserSummaryCell
+              displayName={u.display_name}
+              email={u.email}
+              avatarUrl={u.avatar_url}
+            />
           )
         },
       },
@@ -1225,13 +1218,19 @@ export function UsersPage() {
         title={
           <>
             <Laptop className="size-4 shrink-0" />
-            <span className="truncate">{t('users.sessionsDialog.title', { name: sessionTarget?.display_name ?? '' })}</span>
+            <span className="truncate">{t('users.sessionsDialog.dialogTitle')}</span>
           </>
         }
-        description={
-          <>
-            {sessionTarget?.proxy_username} · {t('users.sessionsDialog.desc')}
-          </>
+        description={t('users.sessionsDialog.desc')}
+        contextSection={
+          sessionTarget ? (
+            <UserSummaryCell
+              displayName={sessionTarget.display_name}
+              email={sessionTarget.email}
+              avatarUrl={sessionTarget.avatar_url}
+              className="bg-muted/30 rounded-md border px-3 py-2"
+            />
+          ) : undefined
         }
         isLoading={sessionsLoading}
         loadingLabel={t('users.grantsDialog.loadingDetails')}
@@ -1247,6 +1246,13 @@ export function UsersPage() {
         rows={userSessions.map((sess) => ({
           key: `${sess.node_id}-${sess.client_ip}`,
           primaryTitle: sess.node_name,
+          primaryContent: (
+            <NodeSummaryCell
+              region={sess.node_region}
+              location={sess.node_location}
+              name={sess.node_name}
+            />
+          ),
           clientIp: sess.client_ip,
           connectionCount: sess.connection_count,
           lastSeenAt: sess.last_seen_at,

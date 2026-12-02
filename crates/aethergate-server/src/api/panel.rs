@@ -2558,6 +2558,10 @@ pub struct UserSessionDto {
     pub node_id: Uuid,
     /// Node display name.
     pub node_name: String,
+    /// ISO 3166-1 alpha-2 region code.
+    pub node_region: String,
+    /// Concrete node location description.
+    pub node_location: String,
     /// Normalized client source IP.
     pub client_ip: String,
     /// Active connection count.
@@ -2589,6 +2593,8 @@ pub async fn list_user_sessions(
         SELECT
             s.node_id,
             n.name AS node_name,
+            n.region AS node_region,
+            n.location AS node_location,
             s.client_ip,
             s.connection_count,
             s.first_seen_at,

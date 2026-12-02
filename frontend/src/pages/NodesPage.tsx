@@ -21,7 +21,6 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
 import { currentStatMonth, formatBytes } from '@/lib/formatters'
-import { formatNodeRegionSummary } from '@/lib/region'
 import { cn } from '@/lib/utils'
 import { useLiveMetricsStore } from '@/stores/use-live-metrics-store'
 import type { BatchNodesResponse, NodeDetail, NodeSessionRow, NodeSummary } from '@/types/api'
@@ -33,10 +32,9 @@ import {
   DataTableColumnHeader,
   type DataTableFilterConfig,
 } from '@/components/data-table'
+import { NodeSummaryCell, UserSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, SessionsCellButton } from '@/components/live-sessions-dialog'
 import { NodeBasicDialog } from '@/components/node-basic-dialog'
-import { RegionFlag } from '@/components/region-flag'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -216,23 +214,16 @@ export function NodesPage() {
         header: ({ column }) => <DataTableColumnHeader column={column} title={t('nodes.columns.name')} />,
         cell: ({ row }) => {
           const node = row.original
-          const regionSummary = formatNodeRegionSummary(node.region, node.location)
           return (
-            <div className="flex items-center gap-2.5">
-              <RegionFlag region={node.region} className="text-xl" showFallback />
-              <div className="min-w-0">
-                <div className="truncate font-medium">
-                  <Link to="/nodes/$nodeId" params={{ nodeId: node.id }} className="hover:underline">
-                    {node.name}
-                  </Link>
-                </div>
-                {regionSummary && (
-                  <div className="text-muted-foreground truncate text-xs">
-                    {regionSummary}
-                  </div>
-                )}
-              </div>
-            </div>
+            <NodeSummaryCell
+              region={node.region}
+              location={node.location}
+              name={
+                <Link to="/nodes/$nodeId" params={{ nodeId: node.id }} className="hover:underline">
+                  {node.name}
+                </Link>
+              }
+            />
           )
         },
       },
@@ -691,25 +682,14 @@ export function NodesPage() {
         }
         description={t('nodes.sessionsDialog.desc')}
         contextSection={
-          sessionTarget ? (() => {
-            const sessionRegionSummary = formatNodeRegionSummary(
-              sessionTarget.region,
-              sessionTarget.location,
-            )
-            return (
-              <div className="bg-muted/30 flex items-center gap-2.5 rounded-md border px-3 py-2">
-                <RegionFlag region={sessionTarget.region} className="text-xl" showFallback />
-                <div className="min-w-0">
-                  <div className="truncate font-medium">{sessionTarget.name}</div>
-                  {sessionRegionSummary && (
-                    <div className="text-muted-foreground truncate text-xs">
-                      {sessionRegionSummary}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )
-          })() : undefined
+          sessionTarget ? (
+            <NodeSummaryCell
+              region={sessionTarget.region}
+              location={sessionTarget.location}
+              name={sessionTarget.name}
+              className="bg-muted/30 rounded-md border px-3 py-2"
+            />
+          ) : undefined
         }
         isLoading={sessionsLoading}
         loadingLabel={t('common.loading')}
@@ -727,22 +707,11 @@ export function NodesPage() {
           primaryTitle: sess.display_name,
           primarySubtitle: sess.email ?? '—',
           primaryContent: (
-            <div className="flex items-center gap-2.5">
-              <Avatar className="size-7">
-                <AvatarImage
-                  src={sess.avatar_url ?? undefined}
-                  alt={sess.display_name}
-                  referrerPolicy="no-referrer"
-                />
-                <AvatarFallback className="text-[10px]">
-                  {sess.display_name.slice(0, 2).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
-              <div className="min-w-0">
-                <div className="truncate font-medium">{sess.display_name}</div>
-                <div className="text-muted-foreground truncate text-xs">{sess.email ?? '—'}</div>
-              </div>
-            </div>
+            <UserSummaryCell
+              displayName={sess.display_name}
+              email={sess.email}
+              avatarUrl={sess.avatar_url}
+            />
           ),
           clientIp: sess.client_ip,
           connectionCount: sess.connection_count,

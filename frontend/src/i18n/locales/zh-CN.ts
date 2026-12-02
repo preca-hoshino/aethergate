@@ -453,6 +453,7 @@ export const zhCN: TranslationSchema = {
     },
     sessionsDialog: {
       title: '在线设备与连接明细 · {{name}}',
+      dialogTitle: '在线设备与连接明细',
       desc: '展示最近 90 秒内活跃的客户端来源 IP、所属节点及实时连接数。',
       node: '节点',
       clientIp: '客户端 IP',

@@ -153,6 +153,8 @@ export interface UserDetail {
 export interface UserSessionRow {
   node_id: string
   node_name: string
+  node_region: string
+  node_location: string
   client_ip: string
   connection_count: number
   first_seen_at: string
