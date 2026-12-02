@@ -54,13 +54,18 @@ fn build_panel_api_router() -> Router<AppState> {
             "/node-groups",
             get(panel::list_node_groups).post(panel::create_node_group),
         )
+        .route("/node-groups/batch", post(panel::batch_node_groups_action))
         .route(
             "/node-groups/{id}",
-            axum::routing::delete(panel::delete_node_group),
+            axum::routing::patch(panel::update_node_group).delete(panel::delete_node_group),
         )
         .route(
             "/node-groups/{id}/members",
             put(panel::replace_node_group_members),
+        )
+        .route(
+            "/node-groups/{id}/users",
+            get(panel::list_node_group_users).put(panel::replace_node_group_users),
         )
         .route(
             "/users",

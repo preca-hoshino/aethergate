@@ -1574,8 +1574,59 @@ pub async fn generate_reality_keypair_endpoint(AdminUser(_admin): AdminUser) -> 
 // Node Groups
 // ---------------------------------------------------------------------------
 
+/// Compact member node summary embedded in [`NodeGroupDto`].
+#[derive(Debug, Serialize)]
+pub struct NodeGroupMemberDto {
+    /// Node UUID.
+    pub id: Uuid,
+    /// Optional parent physical node UUID when this is a logical egress node.
+    pub parent_node_id: Option<Uuid>,
+    /// Node display name.
+    pub name: String,
+    /// ISO 3166-1 alpha-2 region code.
+    pub region: String,
+    /// Concrete location description.
+    pub location: String,
+    /// Current runtime status (`online`, `offline`, `degraded`).
+    pub status: String,
+}
+
+/// Internal DB row for group metadata and granted user count.
+#[derive(Debug, sqlx::FromRow)]
+struct NodeGroupRow {
+    /// Group UUID.
+    id: Uuid,
+    /// Group name.
+    name: String,
+    /// Group description.
+    description: String,
+    /// Count of non-deleted users granted access via this group.
+    granted_user_count: i64,
+    /// Creation timestamp.
+    created_at: DateTime<Utc>,
+}
+
+/// Internal DB row joining `node_group_members` and `nodes`.
+#[derive(Debug, sqlx::FromRow)]
+struct NodeGroupMemberRow {
+    /// Owning group UUID.
+    group_id: Uuid,
+    /// Node UUID.
+    id: Uuid,
+    /// Parent physical node UUID if logical.
+    parent_node_id: Option<Uuid>,
+    /// Node display name.
+    name: String,
+    /// ISO 3166-1 alpha-2 region code.
+    region: String,
+    /// Concrete location description.
+    location: String,
+    /// Current runtime status.
+    status: String,
+}
+
 /// Node group summary DTO.
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize)]
 pub struct NodeGroupDto {
     /// Group UUID.
     pub id: Uuid,
@@ -1585,8 +1636,133 @@ pub struct NodeGroupDto {
     pub description: String,
     /// Member count.
     pub member_count: i64,
+    /// Number of non-deleted users granted access via this group.
+    pub granted_user_count: i64,
+    /// Member node summaries ordered by node name.
+    pub members: Vec<NodeGroupMemberDto>,
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
+}
+
+/// Snapshot of an active proxy user's effective grants before a group mutation.
+struct GroupUserGrantSnapshot {
+    /// User UUID.
+    user_id: Uuid,
+    /// Immutable proxy username.
+    proxy_username: String,
+    /// Effective direct + group-derived node IDs before the mutation.
+    old_nodes: HashSet<Uuid>,
+    /// Effective physical host IDs before the mutation.
+    old_physical: HashSet<Uuid>,
+}
+
+/// Lists active proxy user IDs currently granted access through any of `group_ids`.
+async fn list_active_group_user_ids(state: &AppState, group_ids: &[Uuid]) -> AppResult<Vec<Uuid>> {
+    if group_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        r"
+        SELECT DISTINCT ungg.user_id
+        FROM user_node_group_grants ungg
+        JOIN users u ON u.id = ungg.user_id
+        WHERE ungg.group_id = ANY($1)
+          AND u.deleted_at IS NULL
+          AND u.panel_status = 'active'
+          AND u.proxy_enabled = TRUE
+        ",
+    )
+    .bind(group_ids)
+    .fetch_all(&state.db)
+    .await?)
+}
+
+/// Captures effective node and physical-host grant sets for active users in `user_ids`.
+async fn snapshot_group_grant_states(
+    state: &AppState,
+    user_ids: &[Uuid],
+) -> AppResult<Vec<GroupUserGrantSnapshot>> {
+    if user_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let active_users: Vec<(Uuid, String)> = sqlx::query_as(
+        r"
+        SELECT id, proxy_username
+        FROM users
+        WHERE id = ANY($1)
+          AND deleted_at IS NULL
+          AND panel_status = 'active'
+          AND proxy_enabled = TRUE
+        ",
+    )
+    .bind(user_ids)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut snapshots = Vec::with_capacity(active_users.len());
+    for (uid, proxy_username) in active_users {
+        let old_node_list = list_user_granted_node_ids(state, uid).await?;
+        let old_physical: HashSet<Uuid> = resolve_physical_node_ids(state, &old_node_list)
+            .await?
+            .into_iter()
+            .collect();
+        snapshots.push(GroupUserGrantSnapshot {
+            user_id: uid,
+            proxy_username,
+            old_nodes: old_node_list.into_iter().collect(),
+            old_physical,
+        });
+    }
+    Ok(snapshots)
+}
+
+/// Recomputes effective grants after a group mutation and emits exact user deltas & config bumps.
+async fn sync_group_grant_changes(
+    state: &AppState,
+    before: Vec<GroupUserGrantSnapshot>,
+) -> AppResult<usize> {
+    if before.is_empty() {
+        return Ok(0);
+    }
+
+    let mut revokes: Vec<(Uuid, String, Vec<Uuid>)> = Vec::new();
+    let mut upserts: Vec<(Uuid, String, Vec<Uuid>)> = Vec::new();
+    let mut changed_nodes: HashSet<Uuid> = HashSet::new();
+
+    for snap in before {
+        let new_node_list = list_user_granted_node_ids(state, snap.user_id).await?;
+        let new_physical: HashSet<Uuid> = resolve_physical_node_ids(state, &new_node_list)
+            .await?
+            .into_iter()
+            .collect();
+        let new_nodes: HashSet<Uuid> = new_node_list.into_iter().collect();
+
+        let removed: Vec<Uuid> = snap
+            .old_physical
+            .difference(&new_physical)
+            .copied()
+            .collect();
+        if !removed.is_empty() {
+            revokes.push((snap.user_id, snap.proxy_username.clone(), removed));
+        }
+
+        let added: Vec<Uuid> = new_physical
+            .difference(&snap.old_physical)
+            .copied()
+            .collect();
+        if !added.is_empty() {
+            upserts.push((snap.user_id, snap.proxy_username, added));
+        }
+
+        changed_nodes.extend(snap.old_nodes.symmetric_difference(&new_nodes).copied());
+    }
+
+    let revoked_nodes = emit_bulk_user_deltas(state, &revokes, "revoke").await?;
+    let upserted_nodes = emit_bulk_user_deltas(state, &upserts, "upsert").await?;
+    let changed_node_vec: Vec<Uuid> = changed_nodes.into_iter().collect();
+    bump_parent_configs_for_changed_logical_nodes(state, &changed_node_vec).await?;
+
+    Ok(revoked_nodes.max(upserted_nodes))
 }
 
 /// `GET /api/v1/node-groups`
@@ -1594,20 +1770,77 @@ pub async fn list_node_groups(
     State(state): State<AppState>,
     AdminUser(_admin): AdminUser,
 ) -> AppResult<Json<Vec<NodeGroupDto>>> {
-    let rows = sqlx::query_as::<_, NodeGroupDto>(
+    let groups = sqlx::query_as::<_, NodeGroupRow>(
         r"
         SELECT
-            g.id, g.name, g.description, g.created_at,
-            COUNT(m.node_id)::bigint AS member_count
+            g.id,
+            g.name,
+            g.description,
+            g.created_at,
+            (
+                SELECT COUNT(*)::bigint
+                FROM user_node_group_grants ungg
+                JOIN users u ON u.id = ungg.user_id
+                WHERE ungg.group_id = g.id AND u.deleted_at IS NULL
+            ) AS granted_user_count
         FROM node_groups g
-        LEFT JOIN node_group_members m ON m.group_id = g.id
-        GROUP BY g.id
         ORDER BY g.name ASC
         ",
     )
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(rows))
+
+    let member_rows = sqlx::query_as::<_, NodeGroupMemberRow>(
+        r"
+        SELECT
+            m.group_id,
+            n.id,
+            n.parent_node_id,
+            n.name,
+            n.region,
+            n.location,
+            n.status
+        FROM node_group_members m
+        JOIN nodes n ON n.id = m.node_id
+        ORDER BY n.name ASC
+        ",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut members_by_group: HashMap<Uuid, Vec<NodeGroupMemberDto>> = HashMap::new();
+    for row in member_rows {
+        members_by_group
+            .entry(row.group_id)
+            .or_default()
+            .push(NodeGroupMemberDto {
+                id: row.id,
+                parent_node_id: row.parent_node_id,
+                name: row.name,
+                region: row.region,
+                location: row.location,
+                status: row.status,
+            });
+    }
+
+    let result = groups
+        .into_iter()
+        .map(|g| {
+            let members = members_by_group.remove(&g.id).unwrap_or_default();
+            let member_count = i64::try_from(members.len()).unwrap_or(0);
+            NodeGroupDto {
+                id: g.id,
+                name: g.name,
+                description: g.description,
+                member_count,
+                granted_user_count: g.granted_user_count,
+                members,
+                created_at: g.created_at,
+            }
+        })
+        .collect();
+
+    Ok(Json(result))
 }
 
 /// Request payload for `POST /api/v1/node-groups`.
@@ -1629,24 +1862,32 @@ pub async fn create_node_group(
     AdminUser(admin): AdminUser,
     Json(req): Json<CreateNodeGroupRequest>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
-    if req.name.trim().is_empty() {
+    let trimmed_name = req.name.trim();
+    if trimmed_name.is_empty() {
         return Err(AppError::BadRequest("group name is required".to_owned()));
     }
+    let trimmed_desc = req.description.trim();
     let group_id = Uuid::new_v4();
     let mut tx = state.db.begin().await?;
     sqlx::query("INSERT INTO node_groups (id, name, description) VALUES ($1, $2, $3)")
         .bind(group_id)
-        .bind(req.name.trim())
-        .bind(req.description.trim())
+        .bind(trimmed_name)
+        .bind(trimmed_desc)
         .execute(&mut *tx)
         .await?;
 
-    for nid in &req.node_ids {
-        sqlx::query("INSERT INTO node_group_members (group_id, node_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-            .bind(group_id)
-            .bind(nid)
-            .execute(&mut *tx)
-            .await?;
+    if !req.node_ids.is_empty() {
+        sqlx::query(
+            r"
+            INSERT INTO node_group_members (group_id, node_id)
+            SELECT $1, id FROM nodes WHERE id = ANY($2)
+            ON CONFLICT DO NOTHING
+            ",
+        )
+        .bind(group_id)
+        .bind(&req.node_ids)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
 
@@ -1656,11 +1897,65 @@ pub async fn create_node_group(
         "node_group.create",
         "node_group",
         Some(&group_id.to_string()),
-        json!({ "name": req.name }),
+        json!({ "name": trimmed_name, "node_count": req.node_ids.len() }),
     )
     .await?;
 
     Ok((StatusCode::CREATED, Json(json!({ "id": group_id }))))
+}
+
+/// Request payload for `PATCH /api/v1/node-groups/{id}`.
+#[derive(Debug, Deserialize)]
+pub struct UpdateNodeGroupRequest {
+    /// Updated group name.
+    pub name: Option<String>,
+    /// Updated group description.
+    pub description: Option<String>,
+}
+
+/// `PATCH /api/v1/node-groups/{id}`
+pub async fn update_node_group(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(group_id): Path<Uuid>,
+    Json(req): Json<UpdateNodeGroupRequest>,
+) -> AppResult<StatusCode> {
+    let next_name = req
+        .name
+        .as_deref()
+        .map(|raw| normalize_non_empty_field(raw, "name"))
+        .transpose()?;
+    let next_desc = req.description.map(|raw| raw.trim().to_owned());
+
+    let res = sqlx::query(
+        r"
+        UPDATE node_groups
+        SET name = COALESCE($2, name),
+            description = COALESCE($3, description)
+        WHERE id = $1
+        ",
+    )
+    .bind(group_id)
+    .bind(&next_name)
+    .bind(&next_desc)
+    .execute(&state.db)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("node group not found".to_owned()));
+    }
+
+    record_audit_log(
+        &state,
+        admin.id,
+        "node_group.update",
+        "node_group",
+        Some(&group_id.to_string()),
+        json!({ "name": next_name, "description": next_desc }),
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Request payload for `PUT /api/v1/node-groups/{id}/members`.
@@ -1677,33 +1972,38 @@ pub async fn replace_node_group_members(
     Path(group_id): Path<Uuid>,
     Json(req): Json<ReplaceGroupMembersRequest>,
 ) -> AppResult<StatusCode> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM node_groups WHERE id = $1)")
+        .bind(group_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("node group not found".to_owned()));
+    }
+
+    let affected_users = list_active_group_user_ids(&state, &[group_id]).await?;
+    let snapshots = snapshot_group_grant_states(&state, &affected_users).await?;
+
     let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM node_group_members WHERE group_id = $1")
         .bind(group_id)
         .execute(&mut *tx)
         .await?;
-    for nid in &req.node_ids {
-        sqlx::query("INSERT INTO node_group_members (group_id, node_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-            .bind(group_id)
-            .bind(nid)
-            .execute(&mut *tx)
-            .await?;
+    if !req.node_ids.is_empty() {
+        sqlx::query(
+            r"
+            INSERT INTO node_group_members (group_id, node_id)
+            SELECT $1, id FROM nodes WHERE id = ANY($2)
+            ON CONFLICT DO NOTHING
+            ",
+        )
+        .bind(group_id)
+        .bind(&req.node_ids)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
 
-    // Bump user_revision on all nodes so affected users sync cleanly.
-    let all_nodes: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM nodes")
-        .fetch_all(&state.db)
-        .await?;
-    for nid in all_nodes {
-        let rev: i64 = sqlx::query_scalar(
-            "UPDATE nodes SET user_revision = user_revision + 1 WHERE id = $1 RETURNING user_revision",
-        )
-        .bind(nid)
-        .fetch_one(&state.db)
-        .await?;
-        state.push_node_event(nid, NodeSseEvent::UserDeltaAvailable { user_revision: rev });
-    }
+    let notified_nodes = sync_group_grant_changes(&state, snapshots).await?;
 
     record_audit_log(
         &state,
@@ -1711,7 +2011,103 @@ pub async fn replace_node_group_members(
         "node_group.members.replace",
         "node_group",
         Some(&group_id.to_string()),
-        json!({ "node_count": req.node_ids.len() }),
+        json!({ "node_count": req.node_ids.len(), "notified_nodes": notified_nodes }),
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/node-groups/{id}/users`
+pub async fn list_node_group_users(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(group_id): Path<Uuid>,
+) -> AppResult<Json<Vec<Uuid>>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM node_groups WHERE id = $1)")
+        .bind(group_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("node group not found".to_owned()));
+    }
+
+    let user_ids: Vec<Uuid> = sqlx::query_scalar(
+        r"
+        SELECT ungg.user_id
+        FROM user_node_group_grants ungg
+        JOIN users u ON u.id = ungg.user_id
+        WHERE ungg.group_id = $1 AND u.deleted_at IS NULL
+        ORDER BY u.display_name ASC, u.id ASC
+        ",
+    )
+    .bind(group_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(user_ids))
+}
+
+/// Request payload for `PUT /api/v1/node-groups/{id}/users`.
+#[derive(Debug, Deserialize)]
+pub struct ReplaceGroupUsersRequest {
+    /// Complete list of user IDs authorized via this group.
+    #[serde(default)]
+    pub user_ids: Vec<Uuid>,
+}
+
+/// `PUT /api/v1/node-groups/{id}/users`
+pub async fn replace_node_group_users(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(group_id): Path<Uuid>,
+    Json(req): Json<ReplaceGroupUsersRequest>,
+) -> AppResult<StatusCode> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM node_groups WHERE id = $1)")
+        .bind(group_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !exists {
+        return Err(AppError::NotFound("node group not found".to_owned()));
+    }
+
+    let mut affected_set: HashSet<Uuid> = list_active_group_user_ids(&state, &[group_id])
+        .await?
+        .into_iter()
+        .collect();
+    affected_set.extend(req.user_ids.iter().copied());
+    let affected_users: Vec<Uuid> = affected_set.into_iter().collect();
+    let snapshots = snapshot_group_grant_states(&state, &affected_users).await?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM user_node_group_grants WHERE group_id = $1")
+        .bind(group_id)
+        .execute(&mut *tx)
+        .await?;
+    if !req.user_ids.is_empty() {
+        sqlx::query(
+            r"
+            INSERT INTO user_node_group_grants (user_id, group_id)
+            SELECT id, $1 FROM users WHERE id = ANY($2) AND deleted_at IS NULL
+            ON CONFLICT DO NOTHING
+            ",
+        )
+        .bind(group_id)
+        .bind(&req.user_ids)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    let notified_nodes = sync_group_grant_changes(&state, snapshots).await?;
+
+    record_audit_log(
+        &state,
+        admin.id,
+        "node_group.users.replace",
+        "node_group",
+        Some(&group_id.to_string()),
+        json!({ "user_count": req.user_ids.len(), "notified_nodes": notified_nodes }),
     )
     .await?;
 
@@ -1724,6 +2120,9 @@ pub async fn delete_node_group(
     AdminUser(admin): AdminUser,
     Path(group_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let affected_users = list_active_group_user_ids(&state, &[group_id]).await?;
+    let snapshots = snapshot_group_grant_states(&state, &affected_users).await?;
+
     let res = sqlx::query("DELETE FROM node_groups WHERE id = $1")
         .bind(group_id)
         .execute(&state.db)
@@ -1731,16 +2130,83 @@ pub async fn delete_node_group(
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound("node group not found".to_owned()));
     }
+
+    let notified_nodes = sync_group_grant_changes(&state, snapshots).await?;
+
     record_audit_log(
         &state,
         admin.id,
         "node_group.delete",
         "node_group",
         Some(&group_id.to_string()),
-        json!({}),
+        json!({ "notified_nodes": notified_nodes }),
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Request payload for `POST /api/v1/node-groups/batch`.
+#[derive(Debug, Deserialize)]
+pub struct BatchNodeGroupsRequest {
+    /// Target node group UUIDs.
+    pub group_ids: Vec<Uuid>,
+    /// Batch action (`delete`).
+    pub action: String,
+}
+
+/// Summary returned by `POST /api/v1/node-groups/batch`.
+#[derive(Debug, Serialize)]
+pub struct BatchNodeGroupsResponse {
+    /// Number of affected node groups.
+    pub affected_count: usize,
+    /// Number of physical nodes notified to refresh user sync.
+    pub notified_nodes: usize,
+}
+
+/// `POST /api/v1/node-groups/batch`
+pub async fn batch_node_groups_action(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Json(req): Json<BatchNodeGroupsRequest>,
+) -> AppResult<Json<BatchNodeGroupsResponse>> {
+    if req.group_ids.is_empty() {
+        return Err(AppError::BadRequest(
+            "group_ids must not be empty".to_owned(),
+        ));
+    }
+    if req.action != "delete" {
+        return Err(AppError::BadRequest("action must be 'delete'".to_owned()));
+    }
+
+    let affected_users = list_active_group_user_ids(&state, &req.group_ids).await?;
+    let snapshots = snapshot_group_grant_states(&state, &affected_users).await?;
+
+    let res = sqlx::query("DELETE FROM node_groups WHERE id = ANY($1)")
+        .bind(&req.group_ids)
+        .execute(&state.db)
+        .await?;
+    let affected_count = usize::try_from(res.rows_affected()).unwrap_or(0);
+
+    let notified_nodes = sync_group_grant_changes(&state, snapshots).await?;
+
+    record_audit_log(
+        &state,
+        admin.id,
+        "node_group.batch.delete",
+        "node_group",
+        None,
+        json!({
+            "group_ids": req.group_ids,
+            "affected_count": affected_count,
+            "notified_nodes": notified_nodes,
+        }),
+    )
+    .await?;
+
+    Ok(Json(BatchNodeGroupsResponse {
+        affected_count,
+        notified_nodes,
+    }))
 }
 
 // ---------------------------------------------------------------------------
