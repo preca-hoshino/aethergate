@@ -418,6 +418,281 @@ fn compile_dns_block(dns_route: &DnsRouteProfile) -> Value {
     Value::Object(dns_obj)
 }
 
+/// Inserts `key` with trimmed `value` when present and non-empty.
+fn insert_non_empty(obj: &mut serde_json::Map<String, Value>, key: &str, value: Option<&str>) {
+    if let Some(trimmed) = value.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert(key.to_string(), json!(trimmed));
+    }
+}
+
+/// Applies optional dialer options (`bind_interface`, `routing_mark`) to any outbound object.
+fn apply_dialer_options(
+    obj: &mut serde_json::Map<String, Value>,
+    bind_interface: Option<&str>,
+    routing_mark: Option<u32>,
+) {
+    insert_non_empty(obj, "bind_interface", bind_interface);
+    if let Some(mark) = routing_mark {
+        obj.insert("routing_mark".to_string(), json!(mark));
+    }
+}
+
+/// Builds a standard outbound `tls` object for `Hysteria2`, `TUIC`, and `AnyTLS`.
+fn build_outbound_tls(server_name: Option<&str>, insecure: bool, alpn: &[String]) -> Value {
+    let mut tls_obj = serde_json::Map::new();
+    tls_obj.insert("enabled".to_string(), json!(true));
+    tls_obj.insert("insecure".to_string(), json!(insecure));
+    insert_non_empty(&mut tls_obj, "server_name", server_name);
+    if !alpn.is_empty() {
+        tls_obj.insert("alpn".to_string(), json!(alpn));
+    }
+    Value::Object(tls_obj)
+}
+
+/// Builds a `VLESS` outbound `tls` block supporting both Reality and standard TLS.
+fn build_vless_outbound_tls(
+    server_name: Option<&str>,
+    insecure: bool,
+    fingerprint: Option<&str>,
+    public_key: Option<&str>,
+    short_id: Option<&str>,
+) -> Value {
+    let mut tls_obj = serde_json::Map::new();
+    tls_obj.insert("enabled".to_string(), json!(true));
+    insert_non_empty(&mut tls_obj, "server_name", server_name);
+
+    if let Some(pk) = public_key.map(str::trim).filter(|s| !s.is_empty()) {
+        let fp = fingerprint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chrome");
+        tls_obj.insert(
+            "utls".to_string(),
+            json!({ "enabled": true, "fingerprint": fp }),
+        );
+        tls_obj.insert(
+            "reality".to_string(),
+            json!({
+                "enabled": true,
+                "public_key": pk,
+                "short_id": short_id.map_or("", str::trim)
+            }),
+        );
+    } else {
+        tls_obj.insert("insecure".to_string(), json!(insecure));
+        if let Some(fp) = fingerprint.map(str::trim).filter(|s| !s.is_empty()) {
+            tls_obj.insert(
+                "utls".to_string(),
+                json!({ "enabled": true, "fingerprint": fp }),
+            );
+        }
+    }
+
+    Value::Object(tls_obj)
+}
+
+/// Initializes common relay outbound fields (`type`, `tag`, `server`, `server_port`, `tls`, dialer options).
+fn init_relay_outbound(
+    proto: &str,
+    tag: &str,
+    server: &str,
+    server_port: u16,
+    tls: Value,
+    bind_interface: Option<&str>,
+    routing_mark: Option<u32>,
+) -> serde_json::Map<String, Value> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("type".to_string(), json!(proto));
+    obj.insert("tag".to_string(), json!(tag));
+    obj.insert("server".to_string(), json!(server));
+    obj.insert("server_port".to_string(), json!(server_port));
+    obj.insert("tls".to_string(), tls);
+    apply_dialer_options(&mut obj, bind_interface, routing_mark);
+    obj
+}
+
+/// Compiles a `Direct` outbound object.
+fn compile_direct_outbound(
+    tag: &str,
+    bind_interface: Option<&str>,
+    routing_mark: Option<u32>,
+) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("type".to_string(), json!("direct"));
+    m.insert("tag".to_string(), json!(tag));
+    apply_dialer_options(&mut m, bind_interface, routing_mark);
+    Value::Object(m)
+}
+
+/// Compiles a `VLESS` (Reality or TLS) outbound object.
+fn compile_vless_outbound(spec: &OutboundSpec) -> Value {
+    let OutboundSpec::Vless {
+        tag,
+        server,
+        server_port,
+        uuid,
+        flow,
+        server_name,
+        insecure,
+        fingerprint,
+        public_key,
+        short_id,
+        bind_interface,
+        routing_mark,
+    } = spec
+    else {
+        return json!({});
+    };
+    let tls = build_vless_outbound_tls(
+        server_name.as_deref(),
+        *insecure,
+        fingerprint.as_deref(),
+        public_key.as_deref(),
+        short_id.as_deref(),
+    );
+    let mut m = init_relay_outbound(
+        "vless",
+        tag,
+        server,
+        *server_port,
+        tls,
+        bind_interface.as_deref(),
+        *routing_mark,
+    );
+    m.insert("uuid".to_string(), json!(uuid));
+    insert_non_empty(&mut m, "flow", flow.as_deref());
+    Value::Object(m)
+}
+
+/// Compiles a `Hysteria2` outbound object.
+fn compile_hysteria2_outbound(spec: &OutboundSpec) -> Value {
+    let OutboundSpec::Hysteria2 {
+        tag,
+        server,
+        server_port,
+        server_ports,
+        password,
+        server_name,
+        insecure,
+        alpn,
+        bind_interface,
+        routing_mark,
+    } = spec
+    else {
+        return json!({});
+    };
+    let tls = build_outbound_tls(server_name.as_deref(), *insecure, alpn);
+    let mut m = init_relay_outbound(
+        "hysteria2",
+        tag,
+        server,
+        *server_port,
+        tls,
+        bind_interface.as_deref(),
+        *routing_mark,
+    );
+    let normalized_ports: Vec<String> = server_ports
+        .iter()
+        .map(|p| p.trim().replace('-', ":"))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !normalized_ports.is_empty() {
+        m.insert("server_ports".to_string(), json!(normalized_ports));
+    }
+    m.insert("password".to_string(), json!(password));
+    Value::Object(m)
+}
+
+/// Compiles a `TUIC` v5 outbound object.
+fn compile_tuic_outbound(spec: &OutboundSpec) -> Value {
+    let OutboundSpec::Tuic {
+        tag,
+        server,
+        server_port,
+        uuid,
+        password,
+        congestion_control,
+        udp_relay_mode,
+        zero_rtt_handshake,
+        heartbeat,
+        server_name,
+        insecure,
+        alpn,
+        bind_interface,
+        routing_mark,
+    } = spec
+    else {
+        return json!({});
+    };
+    let tls = build_outbound_tls(server_name.as_deref(), *insecure, alpn);
+    let mut m = init_relay_outbound(
+        "tuic",
+        tag,
+        server,
+        *server_port,
+        tls,
+        bind_interface.as_deref(),
+        *routing_mark,
+    );
+    m.insert("uuid".to_string(), json!(uuid));
+    m.insert("password".to_string(), json!(password));
+    let cc = congestion_control
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bbr");
+    m.insert("congestion_control".to_string(), json!(cc));
+    insert_non_empty(&mut m, "udp_relay_mode", udp_relay_mode.as_deref());
+    m.insert("zero_rtt_handshake".to_string(), json!(zero_rtt_handshake));
+    insert_non_empty(&mut m, "heartbeat", heartbeat.as_deref());
+    Value::Object(m)
+}
+
+/// Compiles an `AnyTLS` outbound object.
+fn compile_anytls_outbound(spec: &OutboundSpec) -> Value {
+    let OutboundSpec::Anytls {
+        tag,
+        server,
+        server_port,
+        password,
+        server_name,
+        insecure,
+        alpn,
+        bind_interface,
+        routing_mark,
+    } = spec
+    else {
+        return json!({});
+    };
+    let tls = build_outbound_tls(server_name.as_deref(), *insecure, alpn);
+    let mut m = init_relay_outbound(
+        "anytls",
+        tag,
+        server,
+        *server_port,
+        tls,
+        bind_interface.as_deref(),
+        *routing_mark,
+    );
+    m.insert("password".to_string(), json!(password));
+    Value::Object(m)
+}
+
+/// Compiles a single custom [`OutboundSpec`] into a `sing-box` outbound JSON value.
+fn compile_single_outbound(spec: &OutboundSpec) -> Value {
+    match spec {
+        OutboundSpec::Direct {
+            tag,
+            bind_interface,
+            routing_mark,
+        } => compile_direct_outbound(tag, bind_interface.as_deref(), *routing_mark),
+        OutboundSpec::Vless { .. } => compile_vless_outbound(spec),
+        OutboundSpec::Hysteria2 { .. } => compile_hysteria2_outbound(spec),
+        OutboundSpec::Tuic { .. } => compile_tuic_outbound(spec),
+        OutboundSpec::Anytls { .. } => compile_anytls_outbound(spec),
+    }
+}
+
 /// Compiles `outbounds` (always includes `"direct"`, plus any custom [`OutboundSpec`]s).
 fn compile_outbounds(custom: &[OutboundSpec]) -> (Vec<Value>, Vec<String>) {
     let mut outbounds = vec![json!({
@@ -427,65 +702,11 @@ fn compile_outbounds(custom: &[OutboundSpec]) -> (Vec<Value>, Vec<String>) {
     let mut tags = vec!["direct".to_string()];
 
     for spec in custom {
-        match spec {
-            OutboundSpec::Direct {
-                tag,
-                bind_interface,
-                routing_mark,
-            } => {
-                if tag == "direct" {
-                    continue;
-                }
-                let mut obj = serde_json::Map::new();
-                obj.insert("type".to_string(), json!("direct"));
-                obj.insert("tag".to_string(), json!(tag));
-                if let Some(iface) = bind_interface.as_deref().filter(|s| !s.is_empty()) {
-                    obj.insert("bind_interface".to_string(), json!(iface));
-                }
-                if let Some(mark) = routing_mark {
-                    obj.insert("routing_mark".to_string(), json!(mark));
-                }
-                tags.push(tag.clone());
-                outbounds.push(Value::Object(obj));
-            }
-            OutboundSpec::Hysteria2 {
-                tag,
-                server,
-                server_port,
-                password,
-                server_name,
-                insecure,
-                alpn,
-                bind_interface,
-                routing_mark,
-            } => {
-                let mut tls_obj = serde_json::Map::new();
-                tls_obj.insert("enabled".to_string(), json!(true));
-                tls_obj.insert("insecure".to_string(), json!(insecure));
-                if let Some(sni) = server_name.as_deref().filter(|s| !s.is_empty()) {
-                    tls_obj.insert("server_name".to_string(), json!(sni));
-                }
-                if !alpn.is_empty() {
-                    tls_obj.insert("alpn".to_string(), json!(alpn));
-                }
-
-                let mut obj = serde_json::Map::new();
-                obj.insert("type".to_string(), json!("hysteria2"));
-                obj.insert("tag".to_string(), json!(tag));
-                obj.insert("server".to_string(), json!(server));
-                obj.insert("server_port".to_string(), json!(server_port));
-                obj.insert("password".to_string(), json!(password));
-                obj.insert("tls".to_string(), Value::Object(tls_obj));
-                if let Some(iface) = bind_interface.as_deref().filter(|s| !s.is_empty()) {
-                    obj.insert("bind_interface".to_string(), json!(iface));
-                }
-                if let Some(mark) = routing_mark {
-                    obj.insert("routing_mark".to_string(), json!(mark));
-                }
-                tags.push(tag.clone());
-                outbounds.push(Value::Object(obj));
-            }
+        if spec.tag() == "direct" {
+            continue;
         }
+        tags.push(spec.tag().to_string());
+        outbounds.push(compile_single_outbound(spec));
     }
 
     (outbounds, tags)
@@ -961,6 +1182,7 @@ mod tests {
                     tag: "jp-hy2".to_string(),
                     server: "arts-jp-hnd-01.proxy.restart.org.cn".to_string(),
                     server_port: 40001,
+                    server_ports: Vec::new(),
                     password: "relay_password".to_string(),
                     server_name: Some("jp.example.com".to_string()),
                     insecure: false,
@@ -1009,6 +1231,100 @@ mod tests {
             assert_eq!(
                 cfg["inbounds"][1]["users"].as_array().map(Vec::len),
                 Some(2)
+            );
+        }
+    }
+
+    #[test]
+    fn compiles_all_four_relay_outbound_protocols() {
+        let relay_uuid = Uuid::new_v4();
+        let template = NodeTemplate {
+            inbounds: sample_inbounds(),
+            dns_route: Value::Null,
+            outbounds: vec![
+                OutboundSpec::Vless {
+                    tag: "us-vless".to_string(),
+                    server: "arts-us-dls-01.proxy.restart.org.cn".to_string(),
+                    server_port: 60000,
+                    uuid: relay_uuid,
+                    flow: Some("xtls-rprx-vision".to_string()),
+                    server_name: Some("addons.mozilla.org".to_string()),
+                    insecure: false,
+                    fingerprint: Some("chrome".to_string()),
+                    public_key: Some("kcUL-WPdAHeYDxk1WayAcNBDmexSoT2VZacfXwgovH4".to_string()),
+                    short_id: Some("0123456789abcdef".to_string()),
+                    bind_interface: Some("wan".to_string()),
+                    routing_mark: Some(262_144),
+                },
+                OutboundSpec::Hysteria2 {
+                    tag: "jp-hy2".to_string(),
+                    server: "arts-jp-hnd-01.proxy.restart.org.cn".to_string(),
+                    server_port: 40001,
+                    server_ports: vec!["42000-42999".to_string()],
+                    password: "relay_password".to_string(),
+                    server_name: Some("arts-jp-hnd-01.proxy.restart.org.cn".to_string()),
+                    insecure: false,
+                    alpn: vec!["h3".to_string()],
+                    bind_interface: Some("wan".to_string()),
+                    routing_mark: Some(262_144),
+                },
+                OutboundSpec::Tuic {
+                    tag: "de-tuic".to_string(),
+                    server: "arts-de-fra-01.proxy.restart.org.cn".to_string(),
+                    server_port: 30006,
+                    uuid: relay_uuid,
+                    password: "relay_password".to_string(),
+                    congestion_control: Some("bbr".to_string()),
+                    udp_relay_mode: Some("native".to_string()),
+                    zero_rtt_handshake: true,
+                    heartbeat: Some("10s".to_string()),
+                    server_name: Some("arts-de-fra-01.proxy.restart.org.cn".to_string()),
+                    insecure: false,
+                    alpn: vec!["h3".to_string()],
+                    bind_interface: Some("wan".to_string()),
+                    routing_mark: Some(262_144),
+                },
+                OutboundSpec::Anytls {
+                    tag: "de-anytls".to_string(),
+                    server: "arts-de-fra-01.proxy.restart.org.cn".to_string(),
+                    server_port: 30008,
+                    password: "relay_password".to_string(),
+                    server_name: Some("arts-de-fra-01.proxy.restart.org.cn".to_string()),
+                    insecure: false,
+                    alpn: Vec::new(),
+                    bind_interface: Some("wan".to_string()),
+                    routing_mark: Some(262_144),
+                },
+            ],
+        };
+
+        let cfg = compile_singbox_config(
+            &template,
+            &TlsProfile::default(),
+            &[],
+            &LocalAgentOverrides::default(),
+        );
+        assert!(cfg.is_ok());
+        if let Ok(cfg) = cfg {
+            assert_eq!(cfg["outbounds"].as_array().map(Vec::len), Some(5));
+            assert_eq!(cfg["outbounds"][1]["type"], "vless");
+            assert_eq!(cfg["outbounds"][1]["uuid"], relay_uuid.to_string());
+            assert_eq!(cfg["outbounds"][1]["tls"]["reality"]["enabled"], true);
+            assert_eq!(cfg["outbounds"][1]["tls"]["utls"]["fingerprint"], "chrome");
+            assert_eq!(cfg["outbounds"][1]["bind_interface"], "wan");
+            assert_eq!(cfg["outbounds"][1]["routing_mark"], 262_144);
+            assert_eq!(cfg["outbounds"][2]["type"], "hysteria2");
+            assert_eq!(cfg["outbounds"][2]["server_ports"][0], "42000:42999");
+            assert_eq!(cfg["outbounds"][3]["type"], "tuic");
+            assert_eq!(cfg["outbounds"][3]["congestion_control"], "bbr");
+            assert_eq!(cfg["outbounds"][3]["zero_rtt_handshake"], true);
+            assert_eq!(cfg["outbounds"][4]["type"], "anytls");
+            assert_eq!(cfg["outbounds"][4]["tls"]["enabled"], true);
+            assert_eq!(
+                cfg["experimental"]["v2ray_api"]["stats"]["outbounds"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(5)
             );
         }
     }

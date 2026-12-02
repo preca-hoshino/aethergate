@@ -188,6 +188,41 @@ pub enum OutboundSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routing_mark: Option<u32>,
     },
+    /// Upstream VLESS (Reality or TLS) relay outbound.
+    Vless {
+        /// Outbound tag (e.g. `"us-vless"`).
+        tag: String,
+        /// Upstream server host/IP.
+        server: String,
+        /// Upstream server port.
+        server_port: u16,
+        /// Relay user UUID.
+        uuid: Uuid,
+        /// Optional VLESS flow (e.g. `"xtls-rprx-vision"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<String>,
+        /// Optional TLS or Reality SNI override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_name: Option<String>,
+        /// Whether to skip TLS verification (ignored when Reality `public_key` is set).
+        #[serde(default)]
+        insecure: bool,
+        /// Optional uTLS fingerprint (e.g. `"chrome"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<String>,
+        /// Optional Reality server X25519 public key (enables Reality when non-empty).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_key: Option<String>,
+        /// Optional Reality short ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        short_id: Option<String>,
+        /// Optional network interface name (`"wan"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bind_interface: Option<String>,
+        /// Optional Linux routing mark (`262144` == `0x40000`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_mark: Option<u32>,
+    },
     /// Upstream Hysteria 2 relay outbound (e.g. `cn-sha-02` -> `jp-hnd-01:40001`).
     Hysteria2 {
         /// Outbound tag (e.g. `"jp-hy2"`).
@@ -196,6 +231,9 @@ pub enum OutboundSpec {
         server: String,
         /// Upstream server port.
         server_port: u16,
+        /// Optional port-hopping ranges (`start:end` format for `sing-box`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        server_ports: Vec<String>,
         /// Relay authentication password (decrypted during compilation).
         password: String,
         /// Optional TLS SNI override.
@@ -214,6 +252,86 @@ pub enum OutboundSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routing_mark: Option<u32>,
     },
+    /// Upstream TUIC v5 relay outbound.
+    Tuic {
+        /// Outbound tag (e.g. `"de-tuic"`).
+        tag: String,
+        /// Upstream server host/IP.
+        server: String,
+        /// Upstream server port.
+        server_port: u16,
+        /// Relay user UUID.
+        uuid: Uuid,
+        /// Relay authentication password.
+        password: String,
+        /// Optional congestion control algorithm (`"bbr"`, `"cubic"`, `"new_reno"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        congestion_control: Option<String>,
+        /// Optional UDP relay mode (`"native"` or `"quic"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        udp_relay_mode: Option<String>,
+        /// Whether to enable 0-RTT QUIC handshake.
+        #[serde(default)]
+        zero_rtt_handshake: bool,
+        /// Optional heartbeat interval (e.g. `"10s"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat: Option<String>,
+        /// Optional TLS SNI override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_name: Option<String>,
+        /// Whether to skip TLS verification.
+        #[serde(default)]
+        insecure: bool,
+        /// Optional ALPN list (e.g. `["h3"]`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        alpn: Vec<String>,
+        /// Optional network interface name (`"wan"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bind_interface: Option<String>,
+        /// Optional Linux routing mark (`262144` == `0x40000`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_mark: Option<u32>,
+    },
+    /// Upstream `AnyTLS` relay outbound.
+    Anytls {
+        /// Outbound tag (e.g. `"de-anytls"`).
+        tag: String,
+        /// Upstream server host/IP.
+        server: String,
+        /// Upstream server port.
+        server_port: u16,
+        /// Relay authentication password.
+        password: String,
+        /// Optional TLS SNI override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_name: Option<String>,
+        /// Whether to skip TLS verification.
+        #[serde(default)]
+        insecure: bool,
+        /// Optional ALPN list.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        alpn: Vec<String>,
+        /// Optional network interface name (`"wan"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bind_interface: Option<String>,
+        /// Optional Linux routing mark (`262144` == `0x40000`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_mark: Option<u32>,
+    },
+}
+
+impl OutboundSpec {
+    /// Returns the outbound tag across any variant.
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Direct { tag, .. }
+            | Self::Vless { tag, .. }
+            | Self::Hysteria2 { tag, .. }
+            | Self::Tuic { tag, .. }
+            | Self::Anytls { tag, .. } => tag,
+        }
+    }
 }
 
 /// Optional node-level DNS and routing policy overrides stored in `NodeTemplate.dns_route`.

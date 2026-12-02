@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use aethergate_protocol::{
-    NodeInboundSpec, NodeSseEvent, ProtocolType, TlsProfile, TransportLayer,
+    NodeInboundSpec, NodeSseEvent, OutboundSpec, ProtocolType, TlsProfile, TransportLayer,
     encode_scoped_kick_proxy_username, validate_inbound_ports,
 };
 
@@ -109,6 +109,28 @@ async fn notify_updated_node_hosts(
         );
     }
     Ok(())
+}
+
+/// Validates and canonicalizes a custom `outbounds` JSON array against [`OutboundSpec`].
+fn validate_outbounds_json(raw: Value) -> AppResult<Value> {
+    let specs: Vec<OutboundSpec> = serde_json::from_value(raw)
+        .map_err(|e| AppError::BadRequest(format!("invalid outbounds specification: {e}")))?;
+    let mut seen_tags = HashSet::new();
+    for spec in &specs {
+        let tag = spec.tag().trim();
+        if tag.is_empty() {
+            return Err(AppError::BadRequest(
+                "outbound tag cannot be empty".to_owned(),
+            ));
+        }
+        if !seen_tags.insert(tag.to_owned()) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate outbound tag '{tag}'"
+            )));
+        }
+    }
+    serde_json::to_value(&specs)
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("outbounds serialization failed: {e}")))
 }
 
 /// Validates and uppercases an ISO 3166-1 alpha-2 country/region code.
@@ -616,7 +638,10 @@ pub async fn create_node(
     let tags_json = serde_json::to_value(&req.tags)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("tags serialization failed: {e}")))?;
 
-    let outbounds_json = req.outbounds.unwrap_or_else(|| json!([]));
+    let outbounds_json = match req.outbounds {
+        Some(raw) => validate_outbounds_json(raw)?,
+        None => json!([]),
+    };
     let dns_route_json = req.dns_route.unwrap_or_else(|| json!({}));
 
     sqlx::query(
@@ -900,7 +925,8 @@ pub async fn update_node(
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| AppError::BadRequest(format!("invalid tags: {e}")))?;
-    let bump_cfg = req.outbounds.is_some() || req.dns_route.is_some() || parent_changed;
+    let outbounds_json = req.outbounds.map(validate_outbounds_json).transpose()?;
+    let bump_cfg = outbounds_json.is_some() || req.dns_route.is_some() || parent_changed;
 
     sqlx::query(
         r"
@@ -926,7 +952,7 @@ pub async fn update_node(
     .bind(update_parent)
     .bind(next_parent)
     .bind(tags_json)
-    .bind(req.outbounds)
+    .bind(outbounds_json)
     .bind(req.dns_route)
     .bind(bump_cfg)
     .execute(&state.db)
@@ -4186,5 +4212,29 @@ mod tests {
         assert!(normalize_region_code("").is_err());
         assert!(normalize_region_code("Tokyo").is_err());
         assert!(normalize_region_code("12").is_err());
+    }
+
+    #[test]
+    fn validate_outbounds_json_accepts_all_protocols_and_rejects_duplicates() {
+        let uid = Uuid::new_v4();
+        let valid = json!([
+            { "type": "direct", "tag": "direct-campus", "bind_interface": "wan", "routing_mark": 262_144 },
+            { "type": "vless", "tag": "us-vless", "server": "us.example.com", "server_port": 60000, "uuid": uid, "public_key": "pk123" },
+            { "type": "hysteria2", "tag": "jp-hy2", "server": "jp.example.com", "server_port": 40001, "password": "pw" },
+            { "type": "tuic", "tag": "de-tuic", "server": "de.example.com", "server_port": 30006, "uuid": uid, "password": "pw" },
+            { "type": "anytls", "tag": "de-anytls", "server": "de.example.com", "server_port": 30008, "password": "pw" }
+        ]);
+        assert!(validate_outbounds_json(valid).is_ok());
+
+        let dup = json!([
+            { "type": "direct", "tag": "dup-tag" },
+            { "type": "anytls", "tag": "dup-tag", "server": "de.example.com", "server_port": 30008, "password": "pw" }
+        ]);
+        assert!(validate_outbounds_json(dup).is_err());
+
+        let bad_uuid = json!([
+            { "type": "vless", "tag": "bad", "server": "us.example.com", "server_port": 60000, "uuid": "not-a-uuid" }
+        ]);
+        assert!(validate_outbounds_json(bad_uuid).is_err());
     }
 }

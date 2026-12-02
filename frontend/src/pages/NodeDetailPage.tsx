@@ -113,17 +113,167 @@ interface DnsRouteForm {
   reject_private_ip: boolean
 }
 
+type OutboundType = 'direct' | 'vless' | 'hysteria2' | 'tuic' | 'anytls'
+
 interface CustomOutboundItem {
-  type: 'direct' | 'hysteria2'
+  type: OutboundType
   tag: string
   bind_interface?: string
   routing_mark?: number
   server?: string
   server_port?: number
+  uuid?: string
   password?: string
+  flow?: string
   server_name?: string
   insecure?: boolean
+  fingerprint?: string
+  public_key?: string
+  short_id?: string
+  server_ports?: string[]
+  congestion_control?: string
+  udp_relay_mode?: string
+  zero_rtt_handshake?: boolean
+  heartbeat?: string
   alpn?: string[]
+}
+
+const OUTBOUND_TYPES: ReadonlyArray<OutboundType> = ['direct', 'vless', 'hysteria2', 'tuic', 'anytls']
+
+function isOutboundType(raw: unknown): raw is OutboundType {
+  return typeof raw === 'string' && OUTBOUND_TYPES.includes(raw as OutboundType)
+}
+
+function defaultOutboundFor(type: OutboundType): CustomOutboundItem {
+  switch (type) {
+    case 'direct':
+      return { type: 'direct', tag: 'direct-campus', bind_interface: 'wan', routing_mark: 262144 }
+    case 'vless':
+      return {
+        type: 'vless',
+        tag: 'relay-vless',
+        server: '',
+        server_port: 40000,
+        uuid: '',
+        flow: 'xtls-rprx-vision',
+        fingerprint: 'chrome',
+        public_key: '',
+        short_id: '0123456789abcdef',
+        insecure: false,
+      }
+    case 'hysteria2':
+      return {
+        type: 'hysteria2',
+        tag: 'relay-hy2',
+        server: '',
+        server_port: 40001,
+        password: '',
+        insecure: false,
+        alpn: ['h3'],
+      }
+    case 'tuic':
+      return {
+        type: 'tuic',
+        tag: 'relay-tuic',
+        server: '',
+        server_port: 40006,
+        uuid: '',
+        password: '',
+        congestion_control: 'bbr',
+        udp_relay_mode: 'native',
+        zero_rtt_handshake: false,
+        heartbeat: '10s',
+        insecure: false,
+        alpn: ['h3'],
+      }
+    case 'anytls':
+      return {
+        type: 'anytls',
+        tag: 'relay-anytls',
+        server: '',
+        server_port: 40008,
+        password: '',
+        insecure: false,
+      }
+  }
+}
+
+function trimmedOrUndefined(raw?: string): string | undefined {
+  const trimmed = raw?.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function serializeOutbound(ob: CustomOutboundItem): Record<string, unknown> {
+  const bindInterface = trimmedOrUndefined(ob.bind_interface)
+  const base: Record<string, unknown> = {
+    type: ob.type,
+    tag: ob.tag.trim(),
+    ...(bindInterface ? { bind_interface: bindInterface } : {}),
+    ...(ob.routing_mark !== undefined ? { routing_mark: ob.routing_mark } : {}),
+  }
+  if (ob.type === 'direct') {
+    return base
+  }
+  const serverName = trimmedOrUndefined(ob.server_name)
+  const relayBase: Record<string, unknown> = {
+    ...base,
+    server: ob.server?.trim() ?? '',
+    server_port: ob.server_port ?? 443,
+    ...(serverName ? { server_name: serverName } : {}),
+    insecure: ob.insecure ?? false,
+  }
+  switch (ob.type) {
+    case 'vless': {
+      const flow = trimmedOrUndefined(ob.flow)
+      const fingerprint = trimmedOrUndefined(ob.fingerprint)
+      const publicKey = trimmedOrUndefined(ob.public_key)
+      const shortId = trimmedOrUndefined(ob.short_id)
+      return {
+        ...relayBase,
+        uuid: ob.uuid?.trim() ?? '',
+        ...(flow ? { flow } : {}),
+        ...(fingerprint ? { fingerprint } : {}),
+        ...(publicKey ? { public_key: publicKey } : {}),
+        ...(shortId ? { short_id: shortId } : {}),
+      }
+    }
+    case 'hysteria2':
+      return {
+        ...relayBase,
+        password: ob.password ?? '',
+        ...(ob.server_ports?.length ? { server_ports: ob.server_ports } : {}),
+        alpn: ob.alpn?.length ? ob.alpn : ['h3'],
+      }
+    case 'tuic': {
+      const cc = trimmedOrUndefined(ob.congestion_control)
+      const udpMode = trimmedOrUndefined(ob.udp_relay_mode)
+      const heartbeat = trimmedOrUndefined(ob.heartbeat)
+      return {
+        ...relayBase,
+        uuid: ob.uuid?.trim() ?? '',
+        password: ob.password ?? '',
+        ...(cc ? { congestion_control: cc } : {}),
+        ...(udpMode ? { udp_relay_mode: udpMode } : {}),
+        zero_rtt_handshake: ob.zero_rtt_handshake ?? false,
+        ...(heartbeat ? { heartbeat } : {}),
+        ...(ob.alpn?.length ? { alpn: ob.alpn } : {}),
+      }
+    }
+    case 'anytls':
+      return {
+        ...relayBase,
+        password: ob.password ?? '',
+        ...(ob.alpn?.length ? { alpn: ob.alpn } : {}),
+      }
+  }
+}
+
+function parseStringList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined
+  }
+  const items = raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+  return items.length > 0 ? items : undefined
 }
 
 function parseDnsRoute(raw: Record<string, unknown>): DnsRouteForm {
@@ -139,16 +289,26 @@ function parseDnsRoute(raw: Record<string, unknown>): DnsRouteForm {
 
 function parseOutbounds(raw: Array<Record<string, unknown>>): CustomOutboundItem[] {
   return raw.map((ob) => ({
-    type: ob.type === 'hysteria2' ? 'hysteria2' : 'direct',
+    type: isOutboundType(ob.type) ? ob.type : 'direct',
     tag: typeof ob.tag === 'string' ? ob.tag : '',
     bind_interface: typeof ob.bind_interface === 'string' ? ob.bind_interface : undefined,
     routing_mark: typeof ob.routing_mark === 'number' ? ob.routing_mark : undefined,
     server: typeof ob.server === 'string' ? ob.server : undefined,
     server_port: typeof ob.server_port === 'number' ? ob.server_port : undefined,
+    uuid: typeof ob.uuid === 'string' ? ob.uuid : undefined,
     password: typeof ob.password === 'string' ? ob.password : undefined,
+    flow: typeof ob.flow === 'string' ? ob.flow : undefined,
     server_name: typeof ob.server_name === 'string' ? ob.server_name : undefined,
     insecure: typeof ob.insecure === 'boolean' ? ob.insecure : false,
-    alpn: Array.isArray(ob.alpn) ? ob.alpn.filter((v): v is string => typeof v === 'string') : undefined,
+    fingerprint: typeof ob.fingerprint === 'string' ? ob.fingerprint : undefined,
+    public_key: typeof ob.public_key === 'string' ? ob.public_key : undefined,
+    short_id: typeof ob.short_id === 'string' ? ob.short_id : undefined,
+    server_ports: parseStringList(ob.server_ports),
+    congestion_control: typeof ob.congestion_control === 'string' ? ob.congestion_control : undefined,
+    udp_relay_mode: typeof ob.udp_relay_mode === 'string' ? ob.udp_relay_mode : undefined,
+    zero_rtt_handshake: typeof ob.zero_rtt_handshake === 'boolean' ? ob.zero_rtt_handshake : false,
+    heartbeat: typeof ob.heartbeat === 'string' ? ob.heartbeat : undefined,
+    alpn: parseStringList(ob.alpn),
   }))
 }
 
@@ -183,8 +343,13 @@ export function NodeDetailPage() {
   })
   const [outbounds, setOutbounds] = useState<CustomOutboundItem[]>([])
   const [addProto, setAddProto] = useState<ProtocolType>('vless_reality')
+  const [addOutboundType, setAddOutboundType] = useState<OutboundType>('vless')
   const [rotateOpen, setRotateOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+
+  const updateOutbound = (idx: number, patch: Partial<CustomOutboundItem>) => {
+    setOutbounds((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)))
+  }
 
   useEffect(() => {
     if (node) {
@@ -252,28 +417,7 @@ export function NodeDetailPage() {
 
       const nextOutbounds: Array<Record<string, unknown>> = outbounds
         .filter((ob) => ob.tag.trim().length > 0)
-        .map((ob) => {
-          if (ob.type === 'hysteria2') {
-            return {
-              type: 'hysteria2',
-              tag: ob.tag.trim(),
-              server: ob.server?.trim() ?? '',
-              server_port: ob.server_port ?? 40001,
-              password: ob.password ?? '',
-              ...(ob.server_name?.trim() ? { server_name: ob.server_name.trim() } : {}),
-              insecure: ob.insecure ?? false,
-              alpn: ob.alpn?.length ? ob.alpn : ['h3'],
-              ...(ob.bind_interface?.trim() ? { bind_interface: ob.bind_interface.trim() } : {}),
-              ...(ob.routing_mark !== undefined ? { routing_mark: ob.routing_mark } : {}),
-            }
-          }
-          return {
-            type: 'direct',
-            tag: ob.tag.trim(),
-            ...(ob.bind_interface?.trim() ? { bind_interface: ob.bind_interface.trim() } : {}),
-            ...(ob.routing_mark !== undefined ? { routing_mark: ob.routing_mark } : {}),
-          }
-        })
+        .map(serializeOutbound)
 
       return api.patch(`/api/v1/nodes/${nodeId}`, {
         dns_route: nextDns,
@@ -923,47 +1067,34 @@ export function NodeDetailPage() {
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label className="text-sm font-semibold">{t('nodeDetail.routing.customOutbounds')}</Label>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={addOutboundType}
+                      onValueChange={(v) => {
+                        setAddOutboundType(v as OutboundType)
+                      }}
+                    >
+                      <SelectTrigger className="w-44">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="direct">{t('nodeDetail.routing.outboundDirect')}</SelectItem>
+                        <SelectItem value="vless">{t('nodeDetail.routing.outboundVless')}</SelectItem>
+                        <SelectItem value="hysteria2">{t('nodeDetail.routing.outboundHy2')}</SelectItem>
+                        <SelectItem value="tuic">{t('nodeDetail.routing.outboundTuic')}</SelectItem>
+                        <SelectItem value="anytls">{t('nodeDetail.routing.outboundAnytls')}</SelectItem>
+                      </SelectContent>
+                    </Select>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        setOutbounds((prev) => [
-                          ...prev,
-                          {
-                            type: 'direct',
-                            tag: 'direct-campus',
-                            bind_interface: 'wan',
-                            routing_mark: 262144,
-                          },
-                        ])
+                        setOutbounds((prev) => [...prev, defaultOutboundFor(addOutboundType)])
                       }}
                     >
                       <Plus className="size-3.5" />
-                      <span>{t('nodeDetail.routing.addDirect')}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setOutbounds((prev) => [
-                          ...prev,
-                          {
-                            type: 'hysteria2',
-                            tag: 'jp-hy2',
-                            server: '',
-                            server_port: 40001,
-                            password: '',
-                            insecure: false,
-                            alpn: ['h3'],
-                          },
-                        ])
-                      }}
-                    >
-                      <Plus className="size-3.5" />
-                      <span>{t('nodeDetail.routing.addHy2Relay')}</span>
+                      <span>{t('nodeDetail.routing.addOutbound')}</span>
                     </Button>
                   </div>
                 </div>
@@ -991,9 +1122,7 @@ export function NodeDetailPage() {
                         <Input
                           value={ob.tag}
                           onChange={(e) => {
-                            setOutbounds((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, tag: e.target.value } : item)),
-                            )
+                            updateOutbound(idx, { tag: e.target.value })
                           }}
                         />
                       </div>
@@ -1002,11 +1131,7 @@ export function NodeDetailPage() {
                         <Input
                           value={ob.bind_interface ?? ''}
                           onChange={(e) => {
-                            setOutbounds((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, bind_interface: e.target.value || undefined } : item,
-                              ),
-                            )
+                            updateOutbound(idx, { bind_interface: e.target.value || undefined })
                           }}
                           placeholder="wan"
                         />
@@ -1018,59 +1143,35 @@ export function NodeDetailPage() {
                           value={ob.routing_mark ?? ''}
                           onChange={(e) => {
                             const n = Number(e.target.value)
-                            setOutbounds((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      ...item,
-                                      routing_mark: e.target.value && Number.isFinite(n) ? n : undefined,
-                                    }
-                                  : item,
-                              ),
-                            )
+                            updateOutbound(idx, {
+                              routing_mark: e.target.value && Number.isFinite(n) ? n : undefined,
+                            })
                           }}
                           placeholder="262144"
                         />
                       </div>
                     </div>
 
-                    {ob.type === 'hysteria2' && (
+                    {ob.type !== 'direct' && (
                       <div className="grid gap-3 md:grid-cols-4">
                         <div className="space-y-1">
                           <Label>{t('nodeDetail.routing.upstreamServer')}</Label>
                           <Input
                             value={ob.server ?? ''}
                             onChange={(e) => {
-                              setOutbounds((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, server: e.target.value } : item)),
-                              )
+                              updateOutbound(idx, { server: e.target.value })
                             }}
-                            placeholder="jp-hnd-01.example.com"
+                            placeholder="arts-us-dls-01.proxy.restart.org.cn"
                           />
                         </div>
                         <div className="space-y-1">
                           <Label>{t('nodeDetail.routing.port')}</Label>
                           <Input
                             type="number"
-                            value={ob.server_port ?? 40001}
+                            value={ob.server_port ?? 443}
                             onChange={(e) => {
                               const n = Number(e.target.value)
-                              setOutbounds((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, server_port: Number.isFinite(n) ? n : 40001 } : item,
-                                ),
-                              )
-                            }}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label>{t('nodeDetail.routing.relayPassword')}</Label>
-                          <Input
-                            value={ob.password ?? ''}
-                            onChange={(e) => {
-                              setOutbounds((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, password: e.target.value } : item)),
-                              )
+                              updateOutbound(idx, { server_port: Number.isFinite(n) ? n : 443 })
                             }}
                           />
                         </div>
@@ -1079,25 +1180,164 @@ export function NodeDetailPage() {
                           <Input
                             value={ob.server_name ?? ''}
                             onChange={(e) => {
-                              setOutbounds((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, server_name: e.target.value || undefined } : item,
-                                ),
-                              )
+                              updateOutbound(idx, { server_name: e.target.value || undefined })
                             }}
                           />
                         </div>
-                        <label className="flex items-center gap-2 text-sm md:col-span-4">
-                          <Switch
-                            checked={ob.insecure ?? false}
-                            onCheckedChange={(checked) => {
-                              setOutbounds((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, insecure: checked } : item)),
-                              )
-                            }}
-                          />
-                          <span>{t('nodeDetail.routing.insecureTls')}</span>
-                        </label>
+                        {(ob.type === 'vless' || ob.type === 'tuic') && (
+                          <div className="space-y-1">
+                            <Label>{t('nodeDetail.routing.relayUuid')}</Label>
+                            <Input
+                              value={ob.uuid ?? ''}
+                              onChange={(e) => {
+                                updateOutbound(idx, { uuid: e.target.value })
+                              }}
+                              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                            />
+                          </div>
+                        )}
+                        {(ob.type === 'hysteria2' || ob.type === 'tuic' || ob.type === 'anytls') && (
+                          <div className="space-y-1">
+                            <Label>{t('nodeDetail.routing.relayPassword')}</Label>
+                            <Input
+                              value={ob.password ?? ''}
+                              onChange={(e) => {
+                                updateOutbound(idx, { password: e.target.value })
+                              }}
+                            />
+                          </div>
+                        )}
+                        {ob.type === 'vless' && (
+                          <>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.vlessFlow')}</Label>
+                              <Input
+                                value={ob.flow ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { flow: e.target.value || undefined })
+                                }}
+                                placeholder="xtls-rprx-vision"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.utlsFingerprint')}</Label>
+                              <Input
+                                value={ob.fingerprint ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { fingerprint: e.target.value || undefined })
+                                }}
+                                placeholder="chrome"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.realityPublicKey')}</Label>
+                              <Input
+                                value={ob.public_key ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { public_key: e.target.value || undefined })
+                                }}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.realityShortId')}</Label>
+                              <Input
+                                value={ob.short_id ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { short_id: e.target.value || undefined })
+                                }}
+                                placeholder="0123456789abcdef"
+                              />
+                            </div>
+                          </>
+                        )}
+                        {ob.type === 'hysteria2' && (
+                          <div className="space-y-1">
+                            <Label>{t('nodeDetail.routing.serverPorts')}</Label>
+                            <Input
+                              value={(ob.server_ports ?? []).join(',')}
+                              onChange={(e) => {
+                                const parts = e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter((s) => s.length > 0)
+                                updateOutbound(idx, { server_ports: parts.length > 0 ? parts : undefined })
+                              }}
+                              placeholder="42000:42999"
+                            />
+                          </div>
+                        )}
+                        {ob.type === 'tuic' && (
+                          <>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.congestionControl')}</Label>
+                              <Input
+                                value={ob.congestion_control ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { congestion_control: e.target.value || undefined })
+                                }}
+                                placeholder="bbr"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.udpRelayMode')}</Label>
+                              <Input
+                                value={ob.udp_relay_mode ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { udp_relay_mode: e.target.value || undefined })
+                                }}
+                                placeholder="native"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.heartbeat')}</Label>
+                              <Input
+                                value={ob.heartbeat ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { heartbeat: e.target.value || undefined })
+                                }}
+                                placeholder="10s"
+                              />
+                            </div>
+                          </>
+                        )}
+                        {(ob.type === 'hysteria2' || ob.type === 'tuic' || ob.type === 'anytls') && (
+                          <div className="space-y-1">
+                            <Label>{t('nodeDetail.routing.alpn')}</Label>
+                            <Input
+                              value={(ob.alpn ?? []).join(',')}
+                              onChange={(e) => {
+                                const parts = e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter((s) => s.length > 0)
+                                updateOutbound(idx, { alpn: parts.length > 0 ? parts : undefined })
+                              }}
+                              placeholder="h3"
+                            />
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-6 md:col-span-4">
+                          <label className="flex items-center gap-2 text-sm">
+                            <Switch
+                              checked={ob.insecure ?? false}
+                              onCheckedChange={(checked) => {
+                                updateOutbound(idx, { insecure: checked })
+                              }}
+                            />
+                            <span>{t('nodeDetail.routing.insecureTls')}</span>
+                          </label>
+                          {ob.type === 'tuic' && (
+                            <label className="flex items-center gap-2 text-sm">
+                              <Switch
+                                checked={ob.zero_rtt_handshake ?? false}
+                                onCheckedChange={(checked) => {
+                                  updateOutbound(idx, { zero_rtt_handshake: checked })
+                                }}
+                              />
+                              <span>{t('nodeDetail.routing.zeroRtt')}</span>
+                            </label>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
