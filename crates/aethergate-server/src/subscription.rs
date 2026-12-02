@@ -3,7 +3,7 @@
 //! Supports `format=uri` (base64 lines, default), `format=singbox` (`sing-box` JSON outbounds),
 //! and `format=mihomo` / `format=clash` (full Clash Meta / Mihomo YAML with 2-level node/protocol groups).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use axum::extract::{Path, Query, State};
@@ -25,11 +25,27 @@ use crate::state::AppState;
 
 /// Customizable Mihomo / Clash Meta template blocks stored in `panel_settings`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "JSON schema retains *_yaml field names for API backward compatibility"
+)]
 pub struct MihomoTemplateSettings {
     /// YAML block for top-level settings + `dns:` section.
     pub header_and_dns_yaml: String,
-    /// YAML block for `rules:` section.
+    /// Legacy YAML block for `rules:` section (migrated to `mihomo_rules` on first load).
+    #[serde(default = "default_mihomo_rules_yaml")]
     pub rules_yaml: String,
+    /// Optional `rule-providers:` YAML definition block.
+    #[serde(default)]
+    pub rule_providers_yaml: String,
+    /// Optional `sub-rules:` YAML definition block.
+    #[serde(default)]
+    pub sub_rules_yaml: String,
+}
+
+/// Default `rules_yaml` serde helper.
+fn default_mihomo_rules_yaml() -> String {
+    DEFAULT_MIHOMO_RULES.to_owned()
 }
 
 impl Default for MihomoTemplateSettings {
@@ -37,6 +53,8 @@ impl Default for MihomoTemplateSettings {
         Self {
             header_and_dns_yaml: DEFAULT_MIHOMO_HEADER_AND_DNS.to_owned(),
             rules_yaml: DEFAULT_MIHOMO_RULES.to_owned(),
+            rule_providers_yaml: String::new(),
+            sub_rules_yaml: String::new(),
         }
     }
 }
@@ -606,13 +624,53 @@ fn append_mihomo_proxy_entry(
     Some(proxy_name)
 }
 
-/// Renders a complete Mihomo (Clash Meta) YAML configuration with 2-level node/protocol proxy-groups.
+/// Appends an optional top-level YAML block (`rule-providers:` or `sub-rules:`) if non-empty.
+fn append_optional_yaml_section(out: &mut String, heading: &str, raw_yaml: &str) {
+    let trimmed = raw_yaml.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if trimmed.starts_with(heading) {
+        out.push_str(trimmed);
+        out.push_str("\n\n");
+        return;
+    }
+    let _ = writeln!(out, "{heading}");
+    for line in trimmed.lines() {
+        if line.trim().is_empty() {
+            out.push('\n');
+        } else {
+            let _ = writeln!(out, "  {line}");
+        }
+    }
+    out.push('\n');
+}
+
+/// Builds a map of `node_id -> Mihomo proxy-group name` for authorized inbounds with valid configs.
 #[must_use]
-pub fn render_mihomo_yaml(
+pub fn build_authorized_node_group_map(inbounds: &[AuthorizedInboundRow]) -> HashMap<Uuid, String> {
+    let mut map = HashMap::new();
+    for row in inbounds {
+        let valid_tls = serde_json::from_value::<TlsProfile>(row.tls_profile_json.clone()).is_ok();
+        let valid_cfg =
+            serde_json::from_value::<InboundProtocolConfig>(row.protocol_config_json.clone())
+                .is_ok();
+        if valid_tls && valid_cfg {
+            map.entry(row.node_id)
+                .or_insert_with(|| format_node_display_name(&row.region, &row.node_name));
+        }
+    }
+    map
+}
+
+/// Renders a complete Mihomo YAML configuration using an explicit pre-rendered `rules:` block.
+#[must_use]
+pub fn render_mihomo_yaml_with_rules(
     inbounds: &[AuthorizedInboundRow],
     proxy_uuid: Uuid,
     proxy_password: &str,
     template: &MihomoTemplateSettings,
+    rendered_rules_yaml: &str,
 ) -> String {
     let mut out = String::new();
     out.push_str(template.header_and_dns_yaml.trim_end());
@@ -649,9 +707,105 @@ pub fn render_mihomo_yaml(
         out.push_str("    url: \"http://www.gstatic.com/generate_204\"\n    interval: 300\n\n");
     }
 
-    out.push_str(template.rules_yaml.trim_end());
+    append_optional_yaml_section(&mut out, "rule-providers:", &template.rule_providers_yaml);
+    append_optional_yaml_section(&mut out, "sub-rules:", &template.sub_rules_yaml);
+
+    out.push_str(rendered_rules_yaml.trim_end());
     out.push('\n');
     out
+}
+
+/// Renders a complete Mihomo (Clash Meta) YAML configuration with 2-level node/protocol proxy-groups.
+#[cfg(test)]
+#[must_use]
+pub fn render_mihomo_yaml(
+    inbounds: &[AuthorizedInboundRow],
+    proxy_uuid: Uuid,
+    proxy_password: &str,
+    template: &MihomoTemplateSettings,
+) -> String {
+    render_mihomo_yaml_with_rules(
+        inbounds,
+        proxy_uuid,
+        proxy_password,
+        template,
+        &template.rules_yaml,
+    )
+}
+
+/// Renders subscription payload (`mihomo`, `singbox`, or `uri`) for an active authorized user.
+async fn build_subscription_response(
+    state: &AppState,
+    inbounds: &[AuthorizedInboundRow],
+    user: &SubUserRow,
+    format: &str,
+) -> AppResult<Response> {
+    if format.eq_ignore_ascii_case("mihomo") || format.eq_ignore_ascii_case("clash") {
+        let template = load_mihomo_template(state).await?;
+        let rules = crate::mihomo_rules::load_mihomo_rules(state).await?;
+        let authorized_nodes = build_authorized_node_group_map(inbounds);
+        let rendered_rules =
+            crate::mihomo_rules::render_rules_yaml_string(&rules, &authorized_nodes);
+        let yaml = render_mihomo_yaml_with_rules(
+            inbounds,
+            user.proxy_uuid,
+            &user.proxy_password,
+            &template,
+            &rendered_rules,
+        );
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/yaml; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"aethergate.yaml\"",
+                ),
+            ],
+            yaml,
+        )
+            .into_response());
+    }
+
+    if format.eq_ignore_ascii_case("singbox") {
+        let outbounds: Vec<Value> = inbounds
+            .iter()
+            .filter_map(|row| render_singbox_outbound(row, user.proxy_uuid, &user.proxy_password))
+            .collect();
+        let body = serde_json::to_string_pretty(&json!({ "outbounds": outbounds }))
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("JSON serialization error: {e}")))?;
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"aethergate.json\"",
+                ),
+            ],
+            body,
+        )
+            .into_response());
+    }
+
+    let uris: Vec<String> = inbounds
+        .iter()
+        .filter_map(|row| render_inbound_uri(row, user.proxy_uuid, &user.proxy_password))
+        .map(|(_, uri)| uri)
+        .collect();
+    let encoded = STANDARD.encode(uris.join("\n"));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"aethergate.txt\"",
+            ),
+        ],
+        encoded,
+    )
+        .into_response())
 }
 
 /// HTTP response header used by Clash/Mihomo/v2rayN/Shadowrocket clients to display traffic usage.
@@ -746,62 +900,7 @@ pub async fn get_subscription(
         expire_ts,
     );
 
-    let mut response = if query.format.eq_ignore_ascii_case("mihomo")
-        || query.format.eq_ignore_ascii_case("clash")
-    {
-        let template = load_mihomo_template(&state).await?;
-        let yaml = render_mihomo_yaml(&inbounds, user.proxy_uuid, &user.proxy_password, &template);
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/yaml; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"aethergate.yaml\"",
-                ),
-            ],
-            yaml,
-        )
-            .into_response()
-    } else if query.format.eq_ignore_ascii_case("singbox") {
-        let outbounds: Vec<Value> = inbounds
-            .iter()
-            .filter_map(|row| render_singbox_outbound(row, user.proxy_uuid, &user.proxy_password))
-            .collect();
-        let body = serde_json::to_string_pretty(&json!({ "outbounds": outbounds }))
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("JSON serialization error: {e}")))?;
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"aethergate.json\"",
-                ),
-            ],
-            body,
-        )
-            .into_response()
-    } else {
-        let uris: Vec<String> = inbounds
-            .iter()
-            .filter_map(|row| render_inbound_uri(row, user.proxy_uuid, &user.proxy_password))
-            .map(|(_, uri)| uri)
-            .collect();
-        let encoded = STANDARD.encode(uris.join("\n"));
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"aethergate.txt\"",
-                ),
-            ],
-            encoded,
-        )
-            .into_response()
-    };
+    let mut response = build_subscription_response(&state, &inbounds, &user, &query.format).await?;
 
     if let Ok(header_value) = HeaderValue::from_str(&userinfo) {
         response
@@ -1007,6 +1106,95 @@ mod tests {
         assert!(yaml.contains("name: \"PROXY\""));
         assert!(yaml.contains("name: \"🇨🇳 CN-CKG-01\""));
         assert!(yaml.contains("rules:"));
+    }
+
+    #[test]
+    fn renders_mihomo_yaml_with_companion_sections_and_pruned_rules() {
+        let tls = json!({
+            "mode": "self_signed",
+            "server_name": "edge.example.com",
+            "cert_path": "/etc/aethergate/certs/fullchain.pem",
+            "key_path": "/etc/aethergate/certs/privkey.pem"
+        });
+        let granted_node_id = Uuid::new_v4();
+        let ungranted_node_id = Uuid::new_v4();
+        let rows = vec![AuthorizedInboundRow {
+            node_id: granted_node_id,
+            node_name: "JP-TYO-01".to_owned(),
+            host: "jp.example.com".to_owned(),
+            region: "JP".to_owned(),
+            location: "Tokyo".to_owned(),
+            tls_profile_json: tls,
+            tag: "in-vless".to_owned(),
+            listen_port: 443,
+            port_range: None,
+            protocol_config_json: serde_json::to_value(InboundProtocolConfig::VlessReality {
+                server_name: "www.apple.com".to_owned(),
+                handshake_server: "www.apple.com".to_owned(),
+                handshake_port: 443,
+                private_key: "priv".to_owned(),
+                public_key: "pub".to_owned(),
+                short_ids: vec!["ab12".to_owned()],
+                flow: "xtls-rprx-vision".to_owned(),
+                fingerprint: "chrome".to_owned(),
+                alpn: vec![],
+                max_time_difference: None,
+            })
+            .unwrap_or(Value::Null),
+        }];
+        let authorized_map = build_authorized_node_group_map(&rows);
+        let rules = vec![
+            crate::mihomo_rules::MihomoRuleDto {
+                id: 1,
+                sort_order: 10,
+                rule_type: "DOMAIN-SUFFIX".to_owned(),
+                payload: "nicovideo.jp".to_owned(),
+                policy_kind: "node".to_owned(),
+                policy_builtin: None,
+                policy_node_id: Some(granted_node_id),
+                policy_sub_rule: None,
+                no_resolve: false,
+                src_modifier: false,
+                enabled: true,
+            },
+            crate::mihomo_rules::MihomoRuleDto {
+                id: 2,
+                sort_order: 20,
+                rule_type: "DOMAIN-SUFFIX".to_owned(),
+                payload: "bbc.co.uk".to_owned(),
+                policy_kind: "node".to_owned(),
+                policy_builtin: None,
+                policy_node_id: Some(ungranted_node_id),
+                policy_sub_rule: None,
+                no_resolve: false,
+                src_modifier: false,
+                enabled: true,
+            },
+            crate::mihomo_rules::MihomoRuleDto {
+                id: 3,
+                sort_order: 30,
+                rule_type: "MATCH".to_owned(),
+                payload: String::new(),
+                policy_kind: "builtin".to_owned(),
+                policy_builtin: Some("PROXY".to_owned()),
+                policy_node_id: None,
+                policy_sub_rule: None,
+                no_resolve: false,
+                src_modifier: false,
+                enabled: true,
+            },
+        ];
+        let rendered_rules = crate::mihomo_rules::render_rules_yaml_string(&rules, &authorized_map);
+        let template = MihomoTemplateSettings {
+            rule_providers_yaml: "cn:\n  type: http\n  behavior: classical".to_owned(),
+            ..MihomoTemplateSettings::default()
+        };
+        let yaml =
+            render_mihomo_yaml_with_rules(&rows, Uuid::nil(), "secret", &template, &rendered_rules);
+        assert!(yaml.contains("rule-providers:\n  cn:"));
+        assert!(yaml.contains("- DOMAIN-SUFFIX,nicovideo.jp,🇯🇵 JP-TYO-01"));
+        assert!(!yaml.contains("bbc.co.uk"));
+        assert!(yaml.contains("- MATCH,PROXY"));
     }
 
     #[test]

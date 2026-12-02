@@ -5,6 +5,7 @@ mod auth;
 mod config;
 mod crypto;
 mod error;
+mod mihomo_rules;
 mod state;
 mod subscription;
 mod telemetry;

@@ -104,6 +104,12 @@ fn build_panel_api_router() -> Router<AppState> {
             "/settings/mihomo-template",
             get(panel::get_mihomo_template).put(panel::update_mihomo_template),
         )
+        .route(
+            "/mihomo/rules",
+            get(panel::get_mihomo_rules).put(panel::update_mihomo_rules),
+        )
+        .route("/mihomo/rules/parse", post(panel::parse_mihomo_rules))
+        .route("/mihomo/rules/preview", get(panel::preview_mihomo_rules))
         .route("/system/about", get(panel::get_system_about))
 }
 

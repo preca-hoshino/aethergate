@@ -3929,6 +3929,23 @@ pub async fn get_portal_subscriptions(
     Ok(Json(links))
 }
 
+/// Request body for `PUT /api/v1/settings/mihomo-template`.
+#[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "JSON schema retains *_yaml field names for panel consistency"
+)]
+pub struct UpdateMihomoTemplateRequest {
+    /// Header and DNS YAML block.
+    pub header_and_dns_yaml: String,
+    /// Optional legacy rules YAML override.
+    pub rules_yaml: Option<String>,
+    /// Optional `rule-providers:` YAML override.
+    pub rule_providers_yaml: Option<String>,
+    /// Optional `sub-rules:` YAML override.
+    pub sub_rules_yaml: Option<String>,
+}
+
 /// `GET /api/v1/settings/mihomo-template`
 pub async fn get_mihomo_template(
     State(state): State<AppState>,
@@ -3942,8 +3959,20 @@ pub async fn get_mihomo_template(
 pub async fn update_mihomo_template(
     State(state): State<AppState>,
     AdminUser(admin): AdminUser,
-    Json(tpl): Json<crate::subscription::MihomoTemplateSettings>,
+    Json(req): Json<UpdateMihomoTemplateRequest>,
 ) -> AppResult<StatusCode> {
+    let mut tpl = crate::subscription::load_mihomo_template(&state).await?;
+    tpl.header_and_dns_yaml = req.header_and_dns_yaml;
+    if let Some(rules_yaml) = req.rules_yaml {
+        tpl.rules_yaml = rules_yaml;
+    }
+    if let Some(providers) = req.rule_providers_yaml {
+        tpl.rule_providers_yaml = providers;
+    }
+    if let Some(sub_rules) = req.sub_rules_yaml {
+        tpl.sub_rules_yaml = sub_rules;
+    }
+
     let val = serde_json::to_value(&tpl)
         .map_err(|e| AppError::BadRequest(format!("invalid template JSON: {e}")))?;
 
@@ -3969,6 +3998,111 @@ pub async fn update_mihomo_template(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Request payload for `POST /api/v1/mihomo/rules/parse`.
+#[derive(Debug, Deserialize)]
+pub struct ParseMihomoRulesRequest {
+    /// Raw Clash `rules:` YAML text to parse.
+    pub rules_yaml: String,
+}
+
+/// Optional query filter for `GET /api/v1/mihomo/rules/preview`.
+#[derive(Debug, Deserialize)]
+pub struct PreviewMihomoRulesQuery {
+    /// Target user UUID (`None` previews across all nodes with enabled inbounds).
+    pub user_id: Option<Uuid>,
+}
+
+/// `GET /api/v1/mihomo/rules`
+pub async fn get_mihomo_rules(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> AppResult<Json<crate::mihomo_rules::MihomoRulesBundleDto>> {
+    let rules = crate::mihomo_rules::load_mihomo_rules(&state).await?;
+    let template = crate::subscription::load_mihomo_template(&state).await?;
+    Ok(Json(crate::mihomo_rules::MihomoRulesBundleDto {
+        rules,
+        rule_providers_yaml: template.rule_providers_yaml,
+        sub_rules_yaml: template.sub_rules_yaml,
+    }))
+}
+
+/// `PUT /api/v1/mihomo/rules`
+pub async fn update_mihomo_rules(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Json(req): Json<crate::mihomo_rules::UpdateMihomoRulesRequest>,
+) -> AppResult<Json<crate::mihomo_rules::MihomoRulesBundleDto>> {
+    let bundle = crate::mihomo_rules::save_mihomo_rules_bundle(&state, &req).await?;
+    record_audit_log(
+        &state,
+        admin.id,
+        "settings.mihomo_rules.update",
+        "mihomo_rules",
+        None,
+        json!({ "rule_count": bundle.rules.len() }),
+    )
+    .await?;
+    Ok(Json(bundle))
+}
+
+/// `POST /api/v1/mihomo/rules/parse`
+pub async fn parse_mihomo_rules(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(req): Json<ParseMihomoRulesRequest>,
+) -> AppResult<Json<crate::mihomo_rules::ParseRulesResponse>> {
+    let res = crate::mihomo_rules::parse_rules_yaml_with_db(&state, &req.rules_yaml).await?;
+    Ok(Json(res))
+}
+
+/// `GET /api/v1/mihomo/rules/preview`
+pub async fn preview_mihomo_rules(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Query(query): Query<PreviewMihomoRulesQuery>,
+) -> AppResult<Json<crate::mihomo_rules::PreviewRulesResponse>> {
+    let rules = crate::mihomo_rules::load_mihomo_rules(&state).await?;
+    let authorized_nodes = if let Some(user_id) = query.user_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL)",
+        )
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await?;
+        if !exists {
+            return Err(AppError::NotFound("user not found".to_owned()));
+        }
+        let inbounds =
+            crate::subscription::load_authorized_inbounds_for_user(&state, user_id).await?;
+        crate::subscription::build_authorized_node_group_map(&inbounds)
+    } else {
+        let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+            r"
+            SELECT n.id, n.name, n.region
+            FROM nodes n
+            WHERE EXISTS (
+                SELECT 1 FROM node_inbounds ni
+                WHERE ni.node_id = n.id AND ni.enabled = TRUE
+            )
+            ",
+        )
+        .fetch_all(&state.db)
+        .await?;
+        rows.into_iter()
+            .map(|(id, name, region)| {
+                (
+                    id,
+                    crate::subscription::format_node_display_name(&region, &name),
+                )
+            })
+            .collect()
+    };
+
+    let mut preview = crate::mihomo_rules::render_mihomo_rules_for_user(&rules, &authorized_nodes);
+    preview.user_id = query.user_id;
+    Ok(Json(preview))
 }
 
 /// Control-plane build, version, license, and repository metadata.
