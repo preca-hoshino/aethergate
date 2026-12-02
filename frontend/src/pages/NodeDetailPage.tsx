@@ -369,7 +369,10 @@ export function NodeDetailPage() {
             <Badge variant={statusBadgeVariant}>{statusLabel}</Badge>
           </div>
           <p className="text-muted-foreground font-mono text-xs">
-            {formatNodeRegionSummary(node.region, node.location)} ·{' '}
+            {(() => {
+              const regionSummary = formatNodeRegionSummary(node.region, node.location)
+              return regionSummary ? `${regionSummary} · ` : ''
+            })()}
             {t('nodeDetail.metaSummary', {
               host: node.host,
               cfgRev: node.config_revision,

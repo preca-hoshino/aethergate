@@ -215,6 +215,7 @@ export function NodesPage() {
         header: ({ column }) => <DataTableColumnHeader column={column} title={t('nodes.columns.name')} />,
         cell: ({ row }) => {
           const node = row.original
+          const regionSummary = formatNodeRegionSummary(node.region, node.location)
           return (
             <div className="flex items-center gap-2.5">
               <RegionFlag region={node.region} className="text-xl" showFallback />
@@ -224,9 +225,11 @@ export function NodesPage() {
                     {node.name}
                   </Link>
                 </div>
-                <div className="text-muted-foreground truncate text-xs">
-                  {formatNodeRegionSummary(node.region, node.location)}
-                </div>
+                {regionSummary && (
+                  <div className="text-muted-foreground truncate text-xs">
+                    {regionSummary}
+                  </div>
+                )}
               </div>
             </div>
           )
@@ -686,12 +689,14 @@ export function NodesPage() {
             <span className="truncate">{t('nodes.sessionsDialog.title', { name: sessionTarget?.name ?? '' })}</span>
           </>
         }
-        description={
-          <>
-            {sessionTarget ? formatNodeRegionSummary(sessionTarget.region, sessionTarget.location) : ''} ·{' '}
-            {t('nodes.sessionsDialog.desc')}
-          </>
-        }
+        description={(() => {
+          const sessionRegionSummary = sessionTarget
+            ? formatNodeRegionSummary(sessionTarget.region, sessionTarget.location)
+            : ''
+          return sessionRegionSummary
+            ? `${sessionRegionSummary} · ${t('nodes.sessionsDialog.desc')}`
+            : t('nodes.sessionsDialog.desc')
+        })()}
         isLoading={sessionsLoading}
         loadingLabel={t('common.loading')}
         emptyLabel={t('nodes.sessionsDialog.empty')}

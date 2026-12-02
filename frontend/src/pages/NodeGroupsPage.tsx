@@ -122,23 +122,26 @@ export function NodeGroupsPage() {
                       {t('nodeGroups.form.noNodesAvailable')}
                     </div>
                   ) : (
-                    nodes.map((n) => (
-                      <label key={n.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                        <Checkbox
-                          checked={selectedNodes.includes(n.id)}
-                          onCheckedChange={(checked) => {
-                            setSelectedNodes((prev) =>
-                              checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
-                            )
-                          }}
-                        />
-                        <RegionFlag region={n.region} />
-                        <span>{n.name}</span>
-                        <span className="text-muted-foreground text-xs">
-                          ({formatNodeRegionSummary(n.region, n.location)})
-                        </span>
-                      </label>
-                    ))
+                    nodes.map((n) => {
+                      const regionSummary = formatNodeRegionSummary(n.region, n.location)
+                      return (
+                        <label key={n.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={selectedNodes.includes(n.id)}
+                            onCheckedChange={(checked) => {
+                              setSelectedNodes((prev) =>
+                                checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
+                              )
+                            }}
+                          />
+                          <RegionFlag region={n.region} />
+                          <span>{n.name}</span>
+                          {regionSummary && (
+                            <span className="text-muted-foreground text-xs">({regionSummary})</span>
+                          )}
+                        </label>
+                      )
+                    })
                   )}
                 </div>
               </div>

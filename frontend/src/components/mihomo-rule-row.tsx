@@ -17,6 +17,7 @@ import {
   MIHOMO_RULE_CATEGORIES,
   MIHOMO_RULE_SPECS,
 } from '@/lib/mihomo-rules'
+import { formatNodeRegionSummary } from '@/lib/region'
 import { cn } from '@/lib/utils'
 import type { MihomoBuiltinPolicy, NodeSummary } from '@/types/api'
 import { RegionFlag } from '@/components/region-flag'
@@ -223,39 +224,42 @@ function RulePolicyCombobox({
             </CommandGroup>
             {nodes.length > 0 && (
               <CommandGroup heading={t('rules.nodeGroup')}>
-                {nodes.map((node) => (
-                  <CommandItem
-                    key={node.id}
-                    value={`${node.name} ${node.region} ${node.location} ${node.host}`}
-                    onSelect={() => {
-                      onSelectNode(node.id)
-                      setOpen(false)
-                    }}
-                  >
-                    <RegionFlag region={node.region} className="text-base" showFallback />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium">{node.name}</div>
-                      {node.location ? (
-                        <div className="text-muted-foreground truncate text-[11px]">
-                          {node.region} · {node.location}
-                        </div>
-                      ) : null}
-                    </div>
-                    {node.inbound_count === 0 && (
-                      <span className="text-muted-foreground shrink-0 rounded border px-1 py-0.5 text-[10px]">
-                        {t('rules.noInboundTag')}
-                      </span>
-                    )}
-                    <Check
-                      className={cn(
-                        'size-3.5 shrink-0',
-                        rule.policy_kind === 'node' && rule.policy_node_id === node.id
-                          ? 'opacity-100'
-                          : 'opacity-0',
+                {nodes.map((node) => {
+                  const regionSummary = formatNodeRegionSummary(node.region, node.location)
+                  return (
+                    <CommandItem
+                      key={node.id}
+                      value={`${node.name} ${node.region} ${node.location} ${node.host}`}
+                      onSelect={() => {
+                        onSelectNode(node.id)
+                        setOpen(false)
+                      }}
+                    >
+                      <RegionFlag region={node.region} className="text-base" showFallback />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium">{node.name}</div>
+                        {regionSummary ? (
+                          <div className="text-muted-foreground truncate text-[11px]">
+                            {regionSummary}
+                          </div>
+                        ) : null}
+                      </div>
+                      {node.inbound_count === 0 && (
+                        <span className="text-muted-foreground shrink-0 rounded border px-1 py-0.5 text-[10px]">
+                          {t('rules.noInboundTag')}
+                        </span>
                       )}
-                    />
-                  </CommandItem>
-                ))}
+                      <Check
+                        className={cn(
+                          'size-3.5 shrink-0',
+                          rule.policy_kind === 'node' && rule.policy_node_id === node.id
+                            ? 'opacity-100'
+                            : 'opacity-0',
+                        )}
+                      />
+                    </CommandItem>
+                  )
+                })}
               </CommandGroup>
             )}
           </CommandList>

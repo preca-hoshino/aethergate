@@ -294,7 +294,7 @@ export function useDataBoardModel({
         kind: 'node' as const,
         label: n.node_name,
         flag: regionToFlag(n.region),
-        badge: regionText === '—' ? undefined : regionText,
+        badge: regionText || undefined,
         status: n.status,
         color: nodeColorMap.get(n.node_id) ?? '#2563eb',
         selected: selectedNodeIds.has(n.node_id),
