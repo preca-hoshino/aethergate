@@ -319,13 +319,14 @@ export function NodesPage() {
       },
       {
         id: 'cpu_ram',
-        accessorFn: (row) => liveNodes[row.id]?.cpu_pct ?? row.cpu_pct,
+        accessorFn: (row) => (row.parent_node_id ? -1 : (liveNodes[row.id]?.cpu_pct ?? row.cpu_pct)),
         meta: { label: t('nodes.columns.cpuRam') },
         header: ({ column }) => <DataTableColumnHeader column={column} title={t('nodes.columns.cpuRam')} />,
         cell: ({ row }) => {
+          const isLogical = Boolean(row.original.parent_node_id)
           const live = liveNodes[row.original.id]
           const status = live?.status ?? row.original.status
-          if (status === 'offline') {
+          if (isLogical || status === 'offline') {
             return <span className="text-muted-foreground font-mono text-xs">—</span>
           }
           const cpu = live?.cpu_pct ?? row.original.cpu_pct
