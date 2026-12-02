@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { NotFoundView, RootLayout } from '@/components/layout/RootLayout'
 import { AuditLogsPage } from '@/pages/AuditLogsPage'
+import { ClashRulesPage } from '@/pages/ClashRulesPage'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { DataBoardPage } from '@/pages/DataBoardPage'
 import { NodeDetailPage } from '@/pages/NodeDetailPage'
@@ -43,6 +44,12 @@ const nodeGroupsRoute = createRoute({
   component: NodeGroupsPage,
 })
 
+const rulesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/rules',
+  component: ClashRulesPage,
+})
+
 const usersRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/users',
@@ -79,6 +86,7 @@ const routeTree = rootRoute.addChildren([
   nodesRoute,
   nodeDetailRoute,
   nodeGroupsRoute,
+  rulesRoute,
   usersRoute,
   dataBoardRoute,
   auditLogsRoute,

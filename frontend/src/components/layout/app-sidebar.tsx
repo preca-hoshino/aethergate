@@ -5,6 +5,7 @@ import {
   FileText,
   LayoutDashboard,
   LineChart,
+  Route,
   Server,
   Settings,
   Shield,
@@ -46,6 +47,7 @@ export function AppSidebar({ user }: AppSidebarProps) {
     { title: t('nav.overview'), to: '/', icon: LayoutDashboard },
     { title: t('nav.nodes'), to: '/nodes', icon: Server },
     { title: t('nav.nodeGroups'), to: '/node-groups', icon: Boxes },
+    { title: t('nav.rules'), to: '/rules', icon: Route },
     { title: t('nav.users'), to: '/users', icon: Users },
   ]
 

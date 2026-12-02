@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ExternalLink, FileCode2, Info, Palette, RotateCcw, Save, Wrench } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { ExternalLink, FileCode2, Info, Palette, RotateCcw, Route, Save, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getActiveLocale, setAppLocale, type AppLocale } from '@/i18n'
@@ -58,12 +59,10 @@ export function SettingsPage() {
   })
 
   const [headerDns, setHeaderDns] = useState('')
-  const [rulesYaml, setRulesYaml] = useState('')
 
   useEffect(() => {
     if (template) {
       setHeaderDns(template.header_and_dns_yaml)
-      setRulesYaml(template.rules_yaml)
     }
   }, [template])
 
@@ -71,7 +70,6 @@ export function SettingsPage() {
     mutationFn: () =>
       api.put<undefined>('/api/v1/settings/mihomo-template', {
         header_and_dns_yaml: headerDns,
-        rules_yaml: rulesYaml,
       }),
     onSuccess: () => {
       toast.success(t('settings.mihomo.savedToast'))
@@ -208,16 +206,20 @@ export function SettingsPage() {
                     className="font-mono text-xs"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label>{t('settings.mihomo.rulesYaml')}</Label>
-                  <Textarea
-                    rows={10}
-                    value={rulesYaml}
-                    onChange={(e) => {
-                      setRulesYaml(e.target.value)
-                    }}
-                    className="font-mono text-xs"
-                  />
+                <div className="bg-muted/35 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    <Route className="text-muted-foreground size-4 shrink-0" />
+                    <div>
+                      <div className="text-sm font-medium">{t('settings.mihomo.rulesEntryTitle')}</div>
+                      <div className="text-muted-foreground text-xs">{t('settings.mihomo.rulesEntryHint')}</div>
+                    </div>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" asChild>
+                    <Link to="/rules">
+                      <span>{t('settings.mihomo.manageRulesBtn')}</span>
+                      <ExternalLink className="size-3.5" />
+                    </Link>
+                  </Button>
                 </div>
                 <Button
                   disabled={saveMutation.isPending}

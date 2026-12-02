@@ -320,3 +320,60 @@ export interface PortalSubscriptionLink {
   protocol: ProtocolType
   uri: string
 }
+
+export type MihomoBuiltinPolicy = 'PROXY' | 'DIRECT' | 'REJECT' | 'REJECT-DROP' | 'PASS'
+
+export type MihomoPolicyKind = 'builtin' | 'node' | 'sub_rule'
+
+export interface MihomoRule {
+  id: number
+  sort_order: number
+  rule_type: string
+  payload: string
+  policy_kind: MihomoPolicyKind
+  policy_builtin: string | null
+  policy_node_id: string | null
+  policy_sub_rule: string | null
+  no_resolve: boolean
+  src_modifier: boolean
+  enabled: boolean
+}
+
+export interface MihomoRulesBundle {
+  rules: MihomoRule[]
+  rule_providers_yaml: string
+  sub_rules_yaml: string
+}
+
+export interface MihomoRuleInput {
+  id: number | null
+  rule_type: string
+  payload: string
+  policy_kind: MihomoPolicyKind
+  policy_builtin: string | null
+  policy_node_id: string | null
+  policy_sub_rule: string | null
+  no_resolve: boolean
+  src_modifier: boolean
+  enabled: boolean
+}
+
+export interface ParseMihomoRulesResponse {
+  rules: MihomoRuleInput[]
+  warnings: Array<{
+    line_number: number
+    raw_line: string
+    reason: string
+  }>
+}
+
+export interface PreviewMihomoRulesResponse {
+  user_id: string | null
+  yaml: string
+  entries: Array<{
+    rule_id: number
+    summary: string
+    included: boolean
+    reason: string | null
+  }>
+}
