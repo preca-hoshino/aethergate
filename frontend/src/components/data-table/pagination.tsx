@@ -5,12 +5,21 @@ import { cn, getPageNumbers } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
+const DEFAULT_PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50] as const
+
 interface DataTablePaginationProps<TData> {
   table: Table<TData>
   className?: string
+  pageSizeOptions?: ReadonlyArray<number>
+  isCardView?: boolean
 }
 
-export function DataTablePagination<TData>({ table, className }: DataTablePaginationProps<TData>) {
+export function DataTablePagination<TData>({
+  table,
+  className,
+  pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
+  isCardView = false,
+}: DataTablePaginationProps<TData>) {
   const { t } = useTranslation()
   const totalPages = Math.max(table.getPageCount(), 1)
   const currentPage = Math.min(table.getState().pagination.pageIndex + 1, totalPages)
@@ -40,14 +49,16 @@ export function DataTablePagination<TData>({ table, className }: DataTablePagina
               <SelectValue placeholder={table.getState().pagination.pageSize} />
             </SelectTrigger>
             <SelectContent side="top">
-              {[10, 20, 30, 40, 50].map((pageSize) => (
+              {pageSizeOptions.map((pageSize) => (
                 <SelectItem key={pageSize} value={`${pageSize}`}>
                   {pageSize}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <p className="hidden text-sm font-medium sm:block">{t('table.rowsPerPage')}</p>
+          <p className="hidden text-sm font-medium sm:block">
+            {isCardView ? t('table.itemsPerPage') : t('table.rowsPerPage')}
+          </p>
         </div>
       </div>
 
