@@ -104,11 +104,22 @@ export interface NodeDetail {
   inbounds: NodeInboundSpec[]
 }
 
+export interface NodeGroupMemberSummary {
+  id: string
+  parent_node_id: string | null
+  name: string
+  region: string
+  location: string
+  status: 'online' | 'offline' | 'degraded'
+}
+
 export interface NodeGroup {
   id: string
   name: string
   description: string
   member_count: number
+  granted_user_count: number
+  members: NodeGroupMemberSummary[]
   created_at: string
 }
 

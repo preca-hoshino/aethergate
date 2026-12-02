@@ -40,6 +40,7 @@ import {
 import { NodeSummaryCell, UserSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, SessionsCellButton } from '@/components/live-sessions-dialog'
 import { RegionFlag } from '@/components/region-flag'
+import { UserCard } from '@/components/user-card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -773,9 +774,50 @@ export function UsersPage() {
         isLoading={isLoading}
         searchPlaceholder={t('users.searchPlaceholder')}
         filters={filters}
+        initialPageSize={12}
+        pageSizeOptions={[12, 24, 36, 48]}
+        defaultViewMode="table"
+        viewModeStorageKey="ag-view-mode-users"
         enableRowSelection
         getRowId={(row) => row.id}
         renderBulkActions={renderBulkActions}
+        renderCard={(row) => {
+          const u = row.original
+          const nextType: 'user' | 'relay' = u.account_type === 'relay' ? 'user' : 'relay'
+          return (
+            <UserCard
+              user={u}
+              selected={row.getIsSelected()}
+              onSelectedChange={(checked) => {
+                row.toggleSelected(checked)
+              }}
+              onToggleAccountType={() => {
+                toggleAccountTypeMutation.mutate({ id: u.id, account_type: nextType })
+              }}
+              isTogglingAccountType={
+                toggleAccountTypeMutation.isPending && toggleAccountTypeMutation.variables.id === u.id
+              }
+              onToggleProxy={() => {
+                toggleProxyMutation.mutate({ id: u.id, proxy_enabled: !u.proxy_enabled })
+              }}
+              isTogglingProxy={
+                toggleProxyMutation.isPending && toggleProxyMutation.variables.id === u.id
+              }
+              onEdit={() => {
+                void openEditModal(u)
+              }}
+              onOpenSessions={() => {
+                setSessionTarget(u)
+              }}
+              onKick={() => {
+                setKickTarget(u)
+              }}
+              onDelete={() => {
+                setDeleteTarget(u)
+              }}
+            />
+          )
+        }}
       />
 
       {/* Edit User & Node Grants Dialog */}
@@ -904,19 +946,35 @@ export function UsersPage() {
                         {t('users.grantsDialog.noGroups')}
                       </div>
                     ) : (
-                      groups.map((g) => (
-                        <label key={g.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                          <Checkbox
-                            checked={groupIds.includes(g.id)}
-                            onCheckedChange={(checked) => {
-                              setGroupIds((prev) =>
-                                checked ? [...prev, g.id] : prev.filter((id) => id !== g.id),
-                              )
-                            }}
-                          />
-                          <span>{g.name}</span>
-                        </label>
-                      ))
+                      groups.map((g) => {
+                        const distinctRegions = Array.from(
+                          new Set(g.members.map((m) => m.region).filter(Boolean)),
+                        ).slice(0, 4)
+                        return (
+                          <label
+                            key={g.id}
+                            className="flex cursor-pointer items-center justify-between gap-2 text-sm"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Checkbox
+                                checked={groupIds.includes(g.id)}
+                                onCheckedChange={(checked) => {
+                                  setGroupIds((prev) =>
+                                    checked ? [...prev, g.id] : prev.filter((id) => id !== g.id),
+                                  )
+                                }}
+                              />
+                              <span className="truncate">{g.name}</span>
+                            </span>
+                            <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs">
+                              {distinctRegions.map((reg) => (
+                                <RegionFlag key={reg} region={reg} className="text-xs" />
+                              ))}
+                              <span className="font-mono">({g.member_count})</span>
+                            </span>
+                          </label>
+                        )
+                      })
                     )}
                   </div>
                 </div>

@@ -35,6 +35,7 @@ import {
 import { NodeSummaryCell, UserSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, SessionsCellButton } from '@/components/live-sessions-dialog'
 import { NodeBasicDialog } from '@/components/node-basic-dialog'
+import { NodeCard } from '@/components/node-card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -559,9 +560,44 @@ export function NodesPage() {
         searchPlaceholder={t('nodes.searchPlaceholder')}
         filters={filters}
         emptyMessage={t('nodes.empty')}
+        initialPageSize={12}
+        pageSizeOptions={[12, 24, 36, 48]}
+        defaultViewMode="table"
+        viewModeStorageKey="ag-view-mode-nodes"
         enableRowSelection
         getRowId={(row) => row.id}
         renderBulkActions={renderBulkActions}
+        renderCard={(row) => {
+          const node = row.original
+          const parentName = node.parent_node_id ? nodeNameById.get(node.parent_node_id) : undefined
+          return (
+            <NodeCard
+              node={node}
+              live={liveNodes[node.id]}
+              parentName={parentName}
+              selected={row.getIsSelected()}
+              onSelectedChange={(checked) => {
+                row.toggleSelected(checked)
+              }}
+              onOpenSessions={() => {
+                setSessionTarget(node)
+              }}
+              onEdit={() => {
+                setEditTarget(node)
+              }}
+              onCredentials={() => {
+                setConfigTarget(node)
+              }}
+              onReload={() => {
+                reloadMutation.mutate(node.id)
+              }}
+              isReloading={reloadMutation.isPending && reloadMutation.variables === node.id}
+              onDelete={() => {
+                setDeleteTarget(node)
+              }}
+            />
+          )
+        }}
       />
 
       <NodeBasicDialog open={createOpen} onOpenChange={setCreateOpen} allNodes={nodes} />
