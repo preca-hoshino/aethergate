@@ -59,6 +59,7 @@ export interface LiveSessionEntry {
   key: string
   primaryTitle: string
   primarySubtitle?: string
+  primaryContent?: ReactNode
   clientIp: string
   connectionCount: number
   lastSeenAt: string
@@ -71,6 +72,7 @@ export interface LiveSessionsDialogProps {
   onOpenChange: (open: boolean) => void
   title: ReactNode
   description: ReactNode
+  contextSection?: ReactNode
   isLoading: boolean
   loadingLabel: string
   emptyLabel: string
@@ -93,6 +95,7 @@ export function LiveSessionsDialog({
   onOpenChange,
   title,
   description,
+  contextSection,
   isLoading,
   loadingLabel,
   emptyLabel,
@@ -116,6 +119,8 @@ export function LiveSessionsDialog({
           <DialogDescription className="break-words">{description}</DialogDescription>
         </DialogHeader>
 
+        {contextSection}
+
         {isLoading ? (
           <div className="text-muted-foreground py-8 text-center text-sm">{loadingLabel}</div>
         ) : rows.length === 0 ? (
@@ -127,8 +132,8 @@ export function LiveSessionsDialog({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>{primaryColumnLabel}</TableHead>
                     <TableHead>{clientIpLabel}</TableHead>
+                    <TableHead>{primaryColumnLabel}</TableHead>
                     <TableHead>{connectionsLabel}</TableHead>
                     <TableHead>{lastSeenLabel}</TableHead>
                     <TableHead className="text-right">{actionsLabel}</TableHead>
@@ -137,13 +142,17 @@ export function LiveSessionsDialog({
                 <TableBody>
                   {rows.map((sess) => (
                     <TableRow key={sess.key}>
-                      <TableCell>
-                        <div className="font-medium">{sess.primaryTitle}</div>
-                        {sess.primarySubtitle ? (
-                          <div className="text-muted-foreground font-mono text-xs">{sess.primarySubtitle}</div>
-                        ) : null}
-                      </TableCell>
                       <TableCell className="font-mono text-xs whitespace-nowrap">{sess.clientIp || '—'}</TableCell>
+                      <TableCell>
+                        {sess.primaryContent ?? (
+                          <>
+                            <div className="font-medium">{sess.primaryTitle}</div>
+                            {sess.primarySubtitle ? (
+                              <div className="text-muted-foreground font-mono text-xs">{sess.primarySubtitle}</div>
+                            ) : null}
+                          </>
+                        )}
+                      </TableCell>
                       <TableCell className="font-mono text-xs tabular-nums">{sess.connectionCount}</TableCell>
                       <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
                         {formatDateTime(sess.lastSeenAt, i18n.language)}
@@ -174,12 +183,8 @@ export function LiveSessionsDialog({
                 <div key={sess.key} className="space-y-2 rounded-md border p-3 text-xs">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium">{sess.primaryTitle}</div>
-                      {sess.primarySubtitle ? (
-                        <div className="text-muted-foreground truncate font-mono text-xs">
-                          {sess.primarySubtitle}
-                        </div>
-                      ) : null}
+                      <div className="text-muted-foreground text-[11px]">{clientIpLabel}</div>
+                      <div className="truncate font-mono text-sm font-medium">{sess.clientIp || '—'}</div>
                     </div>
                     {sess.canKick ? (
                       <Button
@@ -194,16 +199,25 @@ export function LiveSessionsDialog({
                       </Button>
                     ) : null}
                   </div>
+                  <div className="min-w-0">
+                    <div className="text-muted-foreground mb-1 text-[11px]">{primaryColumnLabel}</div>
+                    {sess.primaryContent ?? (
+                      <>
+                        <div className="truncate text-sm font-medium">{sess.primaryTitle}</div>
+                        {sess.primarySubtitle ? (
+                          <div className="text-muted-foreground truncate font-mono text-xs">
+                            {sess.primarySubtitle}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                    <div className="min-w-0">
-                      <div className="text-muted-foreground text-[11px]">{clientIpLabel}</div>
-                      <div className="truncate font-mono">{sess.clientIp || '—'}</div>
-                    </div>
                     <div>
                       <div className="text-muted-foreground text-[11px]">{connectionsLabel}</div>
                       <div className="font-mono tabular-nums">{sess.connectionCount}</div>
                     </div>
-                    <div className="col-span-2">
+                    <div>
                       <div className="text-muted-foreground text-[11px]">{lastSeenLabel}</div>
                       <div className="text-muted-foreground">{formatDateTime(sess.lastSeenAt, i18n.language)}</div>
                     </div>

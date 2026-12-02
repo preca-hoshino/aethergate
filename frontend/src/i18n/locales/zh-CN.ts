@@ -242,6 +242,7 @@ export const zhCN: TranslationSchema = {
     },
     sessionsDialog: {
       title: '在线设备与连接 · {{name}}',
+      dialogTitle: '在线设备与连接',
       desc: '最近 90 秒内活跃的用户来源 IP 及连接数。',
       user: '用户',
       clientIp: '客户端 IP',

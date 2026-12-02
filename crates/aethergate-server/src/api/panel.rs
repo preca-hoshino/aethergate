@@ -956,6 +956,10 @@ pub struct NodeSessionDto {
     pub user_id: Uuid,
     /// User display name.
     pub display_name: String,
+    /// Optional OIDC email address.
+    pub email: Option<String>,
+    /// Optional OIDC avatar URL.
+    pub avatar_url: Option<String>,
     /// Immutable proxy username.
     pub proxy_username: String,
     /// Normalized client source IP.
@@ -987,6 +991,8 @@ pub async fn list_node_sessions(
         SELECT
             s.user_id,
             u.display_name,
+            u.email,
+            u.avatar_url,
             u.proxy_username,
             s.client_ip,
             s.connection_count,

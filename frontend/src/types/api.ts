@@ -50,6 +50,8 @@ export interface NodeSummary {
 export interface NodeSessionRow {
   user_id: string
   display_name: string
+  email: string | null
+  avatar_url: string | null
   proxy_username: string
   client_ip: string
   connection_count: number

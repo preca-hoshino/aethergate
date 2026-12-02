@@ -36,6 +36,7 @@ import {
 import { LiveSessionsDialog, SessionsCellButton } from '@/components/live-sessions-dialog'
 import { NodeBasicDialog } from '@/components/node-basic-dialog'
 import { RegionFlag } from '@/components/region-flag'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -685,18 +686,31 @@ export function NodesPage() {
         title={
           <>
             <Laptop className="size-4 shrink-0" />
-            <RegionFlag region={sessionTarget?.region ?? ''} />
-            <span className="truncate">{t('nodes.sessionsDialog.title', { name: sessionTarget?.name ?? '' })}</span>
+            <span className="truncate">{t('nodes.sessionsDialog.dialogTitle')}</span>
           </>
         }
-        description={(() => {
-          const sessionRegionSummary = sessionTarget
-            ? formatNodeRegionSummary(sessionTarget.region, sessionTarget.location)
-            : ''
-          return sessionRegionSummary
-            ? `${sessionRegionSummary} · ${t('nodes.sessionsDialog.desc')}`
-            : t('nodes.sessionsDialog.desc')
-        })()}
+        description={t('nodes.sessionsDialog.desc')}
+        contextSection={
+          sessionTarget ? (() => {
+            const sessionRegionSummary = formatNodeRegionSummary(
+              sessionTarget.region,
+              sessionTarget.location,
+            )
+            return (
+              <div className="bg-muted/30 flex items-center gap-2.5 rounded-md border px-3 py-2">
+                <RegionFlag region={sessionTarget.region} className="text-xl" showFallback />
+                <div className="min-w-0">
+                  <div className="truncate font-medium">{sessionTarget.name}</div>
+                  {sessionRegionSummary && (
+                    <div className="text-muted-foreground truncate text-xs">
+                      {sessionRegionSummary}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })() : undefined
+        }
         isLoading={sessionsLoading}
         loadingLabel={t('common.loading')}
         emptyLabel={t('nodes.sessionsDialog.empty')}
@@ -711,7 +725,25 @@ export function NodesPage() {
         rows={nodeSessions.map((sess) => ({
           key: `${sess.user_id}-${sess.client_ip}`,
           primaryTitle: sess.display_name,
-          primarySubtitle: sess.proxy_username,
+          primarySubtitle: sess.email ?? '—',
+          primaryContent: (
+            <div className="flex items-center gap-2.5">
+              <Avatar className="size-7">
+                <AvatarImage
+                  src={sess.avatar_url ?? undefined}
+                  alt={sess.display_name}
+                  referrerPolicy="no-referrer"
+                />
+                <AvatarFallback className="text-[10px]">
+                  {sess.display_name.slice(0, 2).toUpperCase()}
+                </AvatarFallback>
+              </Avatar>
+              <div className="min-w-0">
+                <div className="truncate font-medium">{sess.display_name}</div>
+                <div className="text-muted-foreground truncate text-xs">{sess.email ?? '—'}</div>
+              </div>
+            </div>
+          ),
           clientIp: sess.client_ip,
           connectionCount: sess.connection_count,
           lastSeenAt: sess.last_seen_at,
