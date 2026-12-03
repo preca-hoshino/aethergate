@@ -91,7 +91,12 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
                 {formatBytes(summary.downlink_bytes)}
               </span>
             </span>
-            <Button asChild variant="outline" size="sm" className="h-7 shrink-0 px-2.5 text-xs">
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2.5 text-xs"
+            >
               <Link to="/data-board">{t('portal.kpi.details')}</Link>
             </Button>
           </div>
@@ -121,9 +126,9 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
             <span className={cn('text-xs', STATUS_TONE[deviceState])}>{limitLabel(deviceState)}</span>
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
-              className="h-7 shrink-0 px-2.5 text-xs"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2.5 text-xs"
               onClick={onOpenSessions}
             >
               {t('portal.kpi.details')}
@@ -157,9 +162,9 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
             </span>
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
-              className="h-7 shrink-0 px-2.5 text-xs"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2.5 text-xs"
               onClick={onOpenSessions}
             >
               {t('portal.kpi.details')}
