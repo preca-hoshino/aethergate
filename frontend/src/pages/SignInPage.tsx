@@ -537,7 +537,7 @@ export function SignInPage() {
 
         <div
           className={cn(
-            'order-3 col-span-2 min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 justify-self-center text-center sm:order-2 sm:col-span-1 hover:[&_a]:text-foreground [&_a]:underline-offset-4 [&_a]:transition-colors hover:[&_a]:underline',
+            'order-3 col-span-2 min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 justify-self-center text-center sm:order-2 sm:col-span-1 [&_a]:underline-offset-4 [&_a]:transition-colors [&_a:hover]:text-foreground [&_a:hover]:underline',
             footerHtml ? 'flex' : 'hidden sm:flex',
           )}
           dangerouslySetInnerHTML={footerHtml ? { __html: footerHtml } : undefined}
