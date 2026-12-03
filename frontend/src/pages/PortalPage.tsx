@@ -1,19 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, GitBranch, RefreshCw, Search } from 'lucide-react'
+import { Clock, GitBranch, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
 import { currentStatMonth } from '@/lib/formatters'
-import { cn } from '@/lib/utils'
 import type { PortalNodeUsage, PortalSummary, UserSessionRow } from '@/types/api'
 import { NodeSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, type LiveSessionEntry } from '@/components/live-sessions-dialog'
 import { PortalKpiGrid } from '@/components/portal/portal-kpi-grid'
 import { PortalNodeCard } from '@/components/portal/portal-node-card'
 import { PortalSubscriptionHub } from '@/components/portal/portal-subscription-hub'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
@@ -67,12 +64,7 @@ export function PortalPage() {
     nodeName: string
   } | null>(null)
 
-  const {
-    data: summary,
-    isLoading,
-    isFetching,
-    refetch,
-  } = useQuery({
+  const { data: summary, isLoading } = useQuery({
     queryKey: ['portal-summary', month],
     queryFn: () => api.get<PortalSummary>(`/api/v1/portal/summary?month=${month}`),
     refetchInterval: 30_000,
@@ -207,30 +199,9 @@ export function PortalPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">{t('portal.title')}</h1>
-            <Badge variant="success">{t('users.accessStates.enabled')}</Badge>
-          </div>
-          <p className="text-muted-foreground font-mono text-xs">
-            {t('portal.subtitle', { month })}
-          </p>
-        </div>
-
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          aria-label={t('portal.refresh')}
-          title={t('portal.refresh')}
-          disabled={isFetching}
-          onClick={() => {
-            void refetch()
-          }}
-        >
-          <RefreshCw className={cn('size-4', isFetching && 'animate-spin')} />
-        </Button>
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">{t('portal.title')}</h1>
+        <p className="text-muted-foreground text-sm">{t('portal.subtitle', { month })}</p>
       </div>
 
       <PortalKpiGrid
