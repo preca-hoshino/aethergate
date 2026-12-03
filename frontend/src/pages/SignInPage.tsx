@@ -139,29 +139,176 @@ const CALLOUT_SPECS: ReadonlyArray<CalloutSpec> = [
   },
 ]
 
-const COMPUTED_CALLOUTS: ReadonlyArray<ComputedCallout> = CALLOUT_SPECS.map((spec) => {
-  const half = spec.boxSize / 2
-  const rad = (spec.angleDeg * Math.PI) / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  const edgeDist = half / Math.max(Math.abs(cos), Math.abs(sin))
-  const x1 = spec.x + edgeDist * cos
-  const y1 = spec.y + edgeDist * sin
-  const x2 = x1 + LEADER_LENGTH * cos
-  const y2 = y1 + LEADER_LENGTH * sin
-  const textX = cos >= 0 ? x2 + 10 : x2 - 92
-  return {
-    ...spec,
-    bx: spec.x - half,
-    by: spec.y - half,
-    x1,
-    y1,
-    x2,
-    y2,
-    textX,
-    textY: y2,
-  }
-})
+function computeCallouts(specs: ReadonlyArray<CalloutSpec>, leaderLength: number): ReadonlyArray<ComputedCallout> {
+  return specs.map((spec) => {
+    const half = spec.boxSize / 2
+    const rad = (spec.angleDeg * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+    const edgeDist = half / Math.max(Math.abs(cos), Math.abs(sin))
+    const x1 = spec.x + edgeDist * cos
+    const y1 = spec.y + edgeDist * sin
+    const x2 = x1 + leaderLength * cos
+    const y2 = y1 + leaderLength * sin
+    const textX = cos >= 0 ? x2 + 10 : x2 - 92
+    return {
+      ...spec,
+      bx: spec.x - half,
+      by: spec.y - half,
+      x1,
+      y1,
+      x2,
+      y2,
+      textX,
+      textY: y2,
+    }
+  })
+}
+
+const DESKTOP_CALLOUTS = computeCallouts(CALLOUT_SPECS, LEADER_LENGTH)
+
+const MOBILE_CALLOUT_SPECS: ReadonlyArray<CalloutSpec> = [
+  {
+    id: '01',
+    x: 34,
+    y: 140,
+    boxSize: 18,
+    dotRadius: 1.8,
+    angleDeg: -10,
+    groupOpacity: 0.9,
+    line1: 'GATE_SUB',
+    codeA: 'R/UB',
+    codeB: '/T3',
+    line3: '360 A',
+    line4: 'SUB 0598',
+  },
+  {
+    id: '03',
+    x: 238,
+    y: 676,
+    boxSize: 18,
+    dotRadius: 1.8,
+    angleDeg: 10,
+    groupOpacity: 0.95,
+    line1: 'KERN_SIG',
+    codeA: 'M/04',
+    codeB: '/X0',
+    line3: '274.0 S',
+    line4: 'SIG 0409',
+  },
+]
+
+const MOBILE_CALLOUTS = computeCallouts(MOBILE_CALLOUT_SPECS, 34)
+
+function CalloutSvgNode({ target, liveLine3 }: { target: ComputedCallout; liveLine3: string }) {
+  const line3Text = target.id === '03' ? liveLine3 : target.line3
+  return (
+    <g opacity={target.groupOpacity}>
+      <rect
+        x={target.bx}
+        y={target.by}
+        width={target.boxSize}
+        height={target.boxSize}
+        stroke="currentColor"
+        strokeWidth="0.75"
+        strokeOpacity="var(--bp-box)"
+      />
+
+      <g stroke="currentColor" strokeWidth="1.15" strokeOpacity="var(--bp-corner)">
+        <polyline points={`${target.bx},${target.by + 4} ${target.bx},${target.by} ${target.bx + 4},${target.by}`} />
+        <polyline
+          points={`${target.bx + target.boxSize - 4},${target.by} ${target.bx + target.boxSize},${target.by} ${target.bx + target.boxSize},${target.by + 4}`}
+        />
+        <polyline
+          points={`${target.bx},${target.by + target.boxSize - 4} ${target.bx},${target.by + target.boxSize} ${target.bx + 4},${target.by + target.boxSize}`}
+        />
+        <polyline
+          points={`${target.bx + target.boxSize - 4},${target.by + target.boxSize} ${target.bx + target.boxSize},${target.by + target.boxSize} ${target.bx + target.boxSize},${target.by + target.boxSize - 4}`}
+        />
+      </g>
+
+      <text
+        x={target.bx}
+        y={target.by - 4.5}
+        fill="currentColor"
+        fillOpacity="var(--bp-muted)"
+        fontSize="7.5"
+        fontFamily="var(--font-mono)"
+        letterSpacing="0.08em"
+      >
+        {target.id}
+      </text>
+
+      <circle cx={target.x} cy={target.y} r={target.dotRadius} fill="currentColor" fillOpacity="var(--bp-text-1)" />
+
+      <line
+        x1={target.x1.toFixed(1)}
+        y1={target.y1.toFixed(1)}
+        x2={target.x2.toFixed(1)}
+        y2={target.y2.toFixed(1)}
+        stroke="currentColor"
+        strokeWidth="0.8"
+        strokeOpacity="var(--bp-leader)"
+      />
+      <circle
+        cx={target.x2.toFixed(1)}
+        cy={target.y2.toFixed(1)}
+        r="1.4"
+        fill="currentColor"
+        fillOpacity="var(--bp-leader)"
+      />
+
+      <g fontFamily="var(--font-mono)" fill="currentColor">
+        <text
+          x={target.textX.toFixed(1)}
+          y={(target.textY - 17).toFixed(1)}
+          fillOpacity="var(--bp-text-2)"
+          fontSize="9.5"
+          letterSpacing="0.06em"
+        >
+          {target.line1}
+        </text>
+        <text
+          x={target.textX.toFixed(1)}
+          y={(target.textY - 6.5).toFixed(1)}
+          fillOpacity="var(--bp-text-3)"
+          fontSize="8.5"
+          letterSpacing="0.05em"
+        >
+          {target.codeA}
+        </text>
+        <text
+          x={(target.textX + 48).toFixed(1)}
+          y={(target.textY - 6.5).toFixed(1)}
+          fillOpacity="var(--bp-text-3)"
+          fontSize="8.5"
+          letterSpacing="0.05em"
+        >
+          {target.codeB}
+        </text>
+        <text
+          x={target.textX.toFixed(1)}
+          y={(target.textY + 3.2).toFixed(1)}
+          fillOpacity="var(--bp-text-2)"
+          fontSize="9"
+          letterSpacing="0.04em"
+        >
+          {line3Text}
+        </text>
+        <text
+          x={target.textX.toFixed(1)}
+          y={(target.textY + 20).toFixed(1)}
+          fillOpacity="var(--bp-text-1)"
+          fontSize="14.5"
+          fontWeight="600"
+          letterSpacing="0.03em"
+        >
+          {target.line4}
+        </text>
+      </g>
+    </g>
+  )
+}
 
 export function SignInPage() {
   const { t } = useTranslation()
@@ -234,18 +381,18 @@ export function SignInPage() {
 
   return (
     <div className="bg-background relative flex min-h-svh flex-col overflow-hidden">
-      {/* Subtle monochrome vignette */}
+      {/* Subtle dark-mode atmospheric glow (pure crisp canvas in light mode) */}
       <div
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_55%_48%_at_50%_46%,rgba(15,23,42,0.035),transparent_72%)] dark:bg-[radial-gradient(ellipse_55%_48%_at_50%_46%,rgba(226,232,240,0.035),transparent_72%)]"
+        className="pointer-events-none absolute inset-0 hidden bg-[radial-gradient(ellipse_55%_48%_at_50%_46%,rgba(226,232,240,0.035),transparent_72%)] dark:block"
         aria-hidden="true"
       />
 
-      {/* Quiet Astronomical Blueprint & Staggered Varied-Angle Micro-Framed Callouts */}
+      {/* Desktop landscape Starfield Blueprint (>= lg) */}
       <svg
         viewBox="0 0 1440 900"
         preserveAspectRatio="xMidYMid slice"
         fill="none"
-        className="signin-blueprint pointer-events-none absolute inset-0 size-full text-slate-950 dark:text-foreground"
+        className="signin-blueprint pointer-events-none absolute inset-0 hidden size-full text-slate-950 lg:block dark:text-foreground"
         aria-hidden="true"
       >
         {/* Sweeping dashed ecliptic arc & subtle secondary transit arc */}
@@ -312,124 +459,29 @@ export function SignInPage() {
         ))}
 
         {/* 4 Staggered Single-Star Micro-Boxes with Varied Angles & Uniform-Length Leaders */}
-        {COMPUTED_CALLOUTS.map((target) => {
-          const line3Text = target.id === '03' ? target03Line3 : target.line3
+        {DESKTOP_CALLOUTS.map((target) => (
+          <CalloutSvgNode key={target.id} target={target} liveLine3={target03Line3} />
+        ))}
+      </svg>
 
-          return (
-            <g key={target.id} opacity={target.groupOpacity}>
-              <rect
-                x={target.bx}
-                y={target.by}
-                width={target.boxSize}
-                height={target.boxSize}
-                stroke="currentColor"
-                strokeWidth="0.75"
-                strokeOpacity="var(--bp-box)"
-              />
-
-              <g stroke="currentColor" strokeWidth="1.15" strokeOpacity="var(--bp-corner)">
-                <polyline
-                  points={`${target.bx},${target.by + 4} ${target.bx},${target.by} ${target.bx + 4},${target.by}`}
-                />
-                <polyline
-                  points={`${target.bx + target.boxSize - 4},${target.by} ${target.bx + target.boxSize},${target.by} ${target.bx + target.boxSize},${target.by + 4}`}
-                />
-                <polyline
-                  points={`${target.bx},${target.by + target.boxSize - 4} ${target.bx},${target.by + target.boxSize} ${target.bx + 4},${target.by + target.boxSize}`}
-                />
-                <polyline
-                  points={`${target.bx + target.boxSize - 4},${target.by + target.boxSize} ${target.bx + target.boxSize},${target.by + target.boxSize} ${target.bx + target.boxSize},${target.by + target.boxSize - 4}`}
-                />
-              </g>
-
-              <text
-                x={target.bx}
-                y={target.by - 4.5}
-                fill="currentColor"
-                fillOpacity="var(--bp-muted)"
-                fontSize="7.5"
-                fontFamily="var(--font-mono)"
-                letterSpacing="0.08em"
-              >
-                {target.id}
-              </text>
-
-              <circle
-                cx={target.x}
-                cy={target.y}
-                r={target.dotRadius}
-                fill="currentColor"
-                fillOpacity="var(--bp-text-1)"
-              />
-
-              <line
-                x1={target.x1.toFixed(1)}
-                y1={target.y1.toFixed(1)}
-                x2={target.x2.toFixed(1)}
-                y2={target.y2.toFixed(1)}
-                stroke="currentColor"
-                strokeWidth="0.8"
-                strokeOpacity="var(--bp-leader)"
-              />
-              <circle
-                cx={target.x2.toFixed(1)}
-                cy={target.y2.toFixed(1)}
-                r="1.4"
-                fill="currentColor"
-                fillOpacity="var(--bp-leader)"
-              />
-
-              <g fontFamily="var(--font-mono)" fill="currentColor">
-                <text
-                  x={target.textX.toFixed(1)}
-                  y={(target.textY - 17).toFixed(1)}
-                  fillOpacity="var(--bp-text-2)"
-                  fontSize="9.5"
-                  letterSpacing="0.06em"
-                >
-                  {target.line1}
-                </text>
-                <text
-                  x={target.textX.toFixed(1)}
-                  y={(target.textY - 6.5).toFixed(1)}
-                  fillOpacity="var(--bp-text-3)"
-                  fontSize="8.5"
-                  letterSpacing="0.05em"
-                >
-                  {target.codeA}
-                </text>
-                <text
-                  x={(target.textX + 48).toFixed(1)}
-                  y={(target.textY - 6.5).toFixed(1)}
-                  fillOpacity="var(--bp-text-3)"
-                  fontSize="8.5"
-                  letterSpacing="0.05em"
-                >
-                  {target.codeB}
-                </text>
-                <text
-                  x={target.textX.toFixed(1)}
-                  y={(target.textY + 3.2).toFixed(1)}
-                  fillOpacity="var(--bp-text-2)"
-                  fontSize="9"
-                  letterSpacing="0.04em"
-                >
-                  {line3Text}
-                </text>
-                <text
-                  x={target.textX.toFixed(1)}
-                  y={(target.textY + 20).toFixed(1)}
-                  fillOpacity="var(--bp-text-1)"
-                  fontSize="14.5"
-                  fontWeight="600"
-                  letterSpacing="0.03em"
-                >
-                  {target.line4}
-                </text>
-              </g>
-            </g>
-          )
-        })}
+      {/* Portrait Starfield Blueprint (< lg) avoiding stray dots and crop clipping */}
+      <svg
+        viewBox="0 0 420 840"
+        preserveAspectRatio="xMidYMid slice"
+        fill="none"
+        className="signin-blueprint pointer-events-none absolute inset-0 size-full text-slate-950 lg:hidden dark:text-foreground"
+        aria-hidden="true"
+      >
+        <path
+          d="M -20 520 Q 210 280 440 420"
+          stroke="currentColor"
+          strokeWidth="0.75"
+          strokeOpacity="var(--bp-arc)"
+          strokeDasharray="3 8"
+        />
+        {MOBILE_CALLOUTS.map((target) => (
+          <CalloutSvgNode key={`m-${target.id}`} target={target} liveLine3={target03Line3} />
+        ))}
       </svg>
 
       {/* Full-width top bar aligned identically to /terms and /privacy */}
@@ -531,16 +583,16 @@ export function SignInPage() {
       </main>
 
       {/* 3-slot bottom bar: copyright (left) · custom HTML (center) · git commit (right) */}
-      <footer className="text-foreground/70 dark:text-muted-foreground/75 relative z-10 grid grid-cols-2 items-center gap-x-4 gap-y-1.5 px-4 py-4 text-xs sm:grid-cols-[1fr_auto_1fr] sm:px-8 sm:py-5">
+      <footer className="text-foreground/70 dark:text-muted-foreground/75 relative z-10 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-4 text-xs sm:px-8 sm:py-5 lg:grid-cols-[1fr_auto_1fr]">
         <div className="order-1 inline-flex min-w-0 items-center gap-1.5 justify-self-start">
           <Copyright className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">{copyrightText}</span>
+          <span className="leading-snug lg:truncate">{copyrightText}</span>
         </div>
 
         <div
           className={cn(
-            'order-3 col-span-2 min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 justify-self-center text-center sm:order-2 sm:col-span-1 [&_a]:underline-offset-4 [&_a]:transition-colors [&_a:hover]:text-foreground [&_a:hover]:underline',
-            footerHtml ? 'flex' : 'hidden sm:flex',
+            'order-3 col-span-2 min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 justify-self-center text-center lg:order-2 lg:col-span-1 [&_a]:underline-offset-4 [&_a]:transition-colors [&_a:hover]:text-foreground [&_a:hover]:underline',
+            footerHtml ? 'flex' : 'hidden lg:flex',
           )}
           dangerouslySetInnerHTML={footerHtml ? { __html: footerHtml } : undefined}
         />
@@ -550,7 +602,7 @@ export function SignInPage() {
           target="_blank"
           rel="noreferrer"
           title={commitFull || repositoryUrl}
-          className="hover:text-foreground order-2 inline-flex items-center gap-1.5 justify-self-end font-mono transition-colors sm:order-3"
+          className="hover:text-foreground order-2 inline-flex shrink-0 items-center gap-1.5 justify-self-end font-mono transition-colors lg:order-3"
         >
           <svg
             viewBox="0 0 24 24"
