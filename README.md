@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/public/logo.svg" alt="Æthergate Logo" width="88" height="88" />
+  <img src="frontend/public/logo.svg" alt="Æthergate Logo" width="144" height="144" />
   <h1>Æthergate</h1>
   <p>Centralized <code>sing-box</code> multi-node proxy control plane and agent supervisor</p>
   <p>

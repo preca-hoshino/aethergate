@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/public/logo.svg" alt="Æthergate Logo" width="88" height="88" />
+  <img src="frontend/public/logo.svg" alt="Æthergate Logo" width="144" height="144" />
   <h1>Æthergate</h1>
   <p>集中式 <code>sing-box</code> 多节点代理控制平面与守护系统</p>
   <p>
