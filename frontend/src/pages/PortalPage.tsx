@@ -214,7 +214,7 @@ export function PortalPage() {
             <Badge variant="success">{t('users.accessStates.enabled')}</Badge>
           </div>
           <p className="text-muted-foreground font-mono text-xs">
-            {t('portal.subtitle', { month, username: summary.proxy_username })}
+            {t('portal.subtitle', { month })}
           </p>
         </div>
 

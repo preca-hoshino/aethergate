@@ -727,7 +727,7 @@ export const zhCN: TranslationSchema = {
     relayTitle: '中转账号',
     relayDesc: '中转账号不提供终端订阅。',
     title: '订阅门户',
-    subtitle: '{{month}} · {{username}}',
+    subtitle: '{{month}} 账期',
     refresh: '刷新',
     kpi: {
       monthlyTotal: '本月流量',

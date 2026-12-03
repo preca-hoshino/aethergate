@@ -725,7 +725,7 @@ export const en = {
     relayTitle: 'Relay Account',
     relayDesc: 'Relay accounts do not expose user subscriptions.',
     title: 'Portal',
-    subtitle: '{{month}} · {{username}}',
+    subtitle: '{{month}}',
     refresh: 'Refresh',
     kpi: {
       monthlyTotal: 'Monthly Traffic',
