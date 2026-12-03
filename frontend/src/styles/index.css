@@ -90,28 +90,51 @@
   z-index: 9999;
 }
 
-.bg-login-grid {
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse 85% 75% at 55% 50%, #000 35%, transparent 100%);
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes star-ring-breathe {
+  @keyframes signin-star-twinkle {
     0%,
     100% {
-      opacity: 0.055;
-      transform: translateY(-50%) scale(1);
+      opacity: var(--twinkle-min, 0.42);
     }
     50% {
-      opacity: 0.085;
-      transform: translateY(-50%) scale(1.015);
+      opacity: var(--twinkle-max, 0.92);
     }
   }
 
-  .star-ring-breathe {
-    animation: star-ring-breathe 9s ease-in-out infinite;
+  .signin-star-twinkle {
+    --twinkle-min: 0.42;
+    --twinkle-max: 0.92;
+    animation: signin-star-twinkle 5.5s ease-in-out infinite;
   }
+
+  .dark .signin-star-twinkle {
+    --twinkle-min: 0.25;
+    --twinkle-max: 0.85;
+  }
+}
+
+.signin-blueprint {
+  --bp-arc: 0.16;
+  --bp-ticks: 0.34;
+  --bp-muted: 0.44;
+  --bp-box: 0.48;
+  --bp-corner: 0.85;
+  --bp-leader: 0.56;
+  --bp-text-1: 0.95;
+  --bp-text-2: 0.78;
+  --bp-text-3: 0.5;
+  --bp-star-boost: 1.7;
+}
+
+.dark .signin-blueprint {
+  --bp-arc: 0.08;
+  --bp-ticks: 0.16;
+  --bp-muted: 0.2;
+  --bp-box: 0.26;
+  --bp-corner: 0.6;
+  --bp-leader: 0.34;
+  --bp-text-1: 0.9;
+  --bp-text-2: 0.56;
+  --bp-text-3: 0.28;
+  --bp-star-boost: 1;
 }

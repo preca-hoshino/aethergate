@@ -32,20 +32,20 @@ export function LegalPage({ mode }: LegalPageProps) {
   return (
     <div className="bg-background min-h-svh">
       <header className="border-border/60 border-b">
-        <div className="mx-auto flex h-14 max-w-3xl items-center justify-between px-4 sm:px-6">
+        <div className="flex h-14 w-full items-center justify-between px-4 sm:h-16 sm:px-8">
           <Link to="/sign-in" className="flex items-center gap-2.5 text-sm font-semibold">
             <BrandLogo className="text-foreground size-7" />
             <span>{t('brand.name')}</span>
           </Link>
           <div className="flex items-center gap-1">
-            <LanguageSwitch />
-            <ThemeSwitch />
-            <Button variant="ghost" size="sm" asChild className="ms-1">
+            <Button variant="ghost" size="sm" asChild className="me-1">
               <Link to="/sign-in">
                 <ArrowLeft className="size-3.5" />
                 <span>{t('legal.backToSignIn')}</span>
               </Link>
             </Button>
+            <LanguageSwitch />
+            <ThemeSwitch />
           </div>
         </div>
       </header>

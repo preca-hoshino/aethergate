@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ExternalLink, FileCode2, Info, Palette, RotateCcw, Route, Save, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -13,11 +13,12 @@ import {
   type SidebarVariant,
   type ThemeMode,
 } from '@/stores/use-app-store'
-import type { AboutInfo, AuthProvidersResponse } from '@/types/api'
+import type { AboutInfo, AuthProvidersResponse, PublicFooterInfo } from '@/types/api'
 import { BrandLogo } from '@/components/brand-logo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
@@ -32,6 +33,7 @@ type SettingsSection = 'general' | 'mihomo' | 'appearance' | 'about'
 
 export function SettingsPage() {
   const { t, i18n } = useTranslation()
+  const queryClient = useQueryClient()
   const [section, setSection] = useState<SettingsSection>('general')
 
   const theme = useAppStore((s) => s.theme)
@@ -59,13 +61,42 @@ export function SettingsPage() {
     queryFn: () => api.get<AboutInfo>('/api/v1/system/about'),
   })
 
+  const { data: footerInfo } = useQuery({
+    queryKey: ['system-footer'],
+    queryFn: () => api.get<PublicFooterInfo>('/api/v1/system/footer'),
+  })
+
   const [headerDns, setHeaderDns] = useState('')
+  const [copyrightOwner, setCopyrightOwner] = useState('')
+  const [footerHtml, setFooterHtml] = useState('')
 
   useEffect(() => {
     if (template) {
       setHeaderDns(template.header_and_dns_yaml)
     }
   }, [template])
+
+  useEffect(() => {
+    if (footerInfo) {
+      setCopyrightOwner(footerInfo.copyright_owner)
+      setFooterHtml(footerInfo.footer_html)
+    }
+  }, [footerInfo])
+
+  const saveFooterMutation = useMutation({
+    mutationFn: () =>
+      api.put<undefined>('/api/v1/settings/footer', {
+        copyright_owner: copyrightOwner,
+        footer_html: footerHtml,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['system-footer'] })
+      toast.success(t('settings.footer.savedToast'))
+    },
+    onError: (err: Error) => {
+      toast.error(err.message)
+    },
+  })
 
   const saveMutation = useMutation({
     mutationFn: () =>
@@ -184,6 +215,52 @@ export function SettingsPage() {
                     <span className="text-muted-foreground">{t('settings.telemetry.resetPolicy')}</span>
                     <span className="font-mono text-xs">{t('settings.telemetry.resetPolicyValue')}</span>
                   </div>
+                </CardContent>
+              </Card>
+
+              <Card className="md:col-span-2">
+                <CardHeader>
+                  <CardTitle>{t('settings.footer.title')}</CardTitle>
+                  <CardDescription>{t('settings.footer.desc')}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="footer-copyright-owner">{t('settings.footer.copyrightOwnerLabel')}</Label>
+                    <Input
+                      id="footer-copyright-owner"
+                      maxLength={128}
+                      value={copyrightOwner}
+                      placeholder={t('settings.footer.copyrightOwnerPlaceholder')}
+                      onChange={(e) => {
+                        setCopyrightOwner(e.target.value)
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="footer-custom-html">{t('settings.footer.footerHtmlLabel')}</Label>
+                    <Textarea
+                      id="footer-custom-html"
+                      rows={4}
+                      maxLength={8192}
+                      value={footerHtml}
+                      placeholder={t('settings.footer.footerHtmlPlaceholder')}
+                      onChange={(e) => {
+                        setFooterHtml(e.target.value)
+                      }}
+                      className="font-mono text-xs"
+                    />
+                    <p className="text-muted-foreground text-xs">{t('settings.footer.footerHtmlHint')}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={saveFooterMutation.isPending}
+                    onClick={() => {
+                      saveFooterMutation.mutate()
+                    }}
+                  >
+                    <Save className="size-4" />
+                    <span>{t('settings.footer.saveBtn')}</span>
+                  </Button>
                 </CardContent>
               </Card>
             </div>

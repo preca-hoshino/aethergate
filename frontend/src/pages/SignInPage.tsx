@@ -1,18 +1,166 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, Loader2, Lock, RefreshCw } from 'lucide-react'
+import { AlertCircle, ArrowRight, Copyright, Loader2, Lock, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api-client'
-import type { AuthProvidersResponse } from '@/types/api'
+import { cn } from '@/lib/utils'
+import type { AuthProvidersResponse, PublicFooterInfo } from '@/types/api'
 import { BrandLogo } from '@/components/brand-logo'
 import { LanguageSwitch } from '@/components/language-switch'
 import { ThemeSwitch } from '@/components/theme-switch'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
-const PROTOCOLS = ['VLESS Reality', 'Hysteria 2', 'TUIC v5', 'AnyTLS'] as const
+interface StarPoint {
+  x: number
+  y: number
+  r: number
+  opacity: number
+  twinkle?: boolean
+  delay?: string
+}
+
+// Sparse quiet starfield strictly outside centered card zone & staggered callouts
+const STAR_FIELD: ReadonlyArray<StarPoint> = [
+  { x: 76, y: 118, r: 1.0, opacity: 0.24 },
+  { x: 112, y: 318, r: 1.5, opacity: 0.44, twinkle: true, delay: '0s' },
+  { x: 382, y: 112, r: 1.2, opacity: 0.3 },
+  { x: 446, y: 296, r: 0.9, opacity: 0.18 },
+  { x: 148, y: 452, r: 1.1, opacity: 0.28 },
+  { x: 408, y: 468, r: 1.5, opacity: 0.42, twinkle: true, delay: '-1.9s' },
+  { x: 88, y: 634, r: 1.0, opacity: 0.22 },
+  { x: 164, y: 768, r: 1.2, opacity: 0.3 },
+  { x: 412, y: 786, r: 0.9, opacity: 0.18 },
+  { x: 544, y: 94, r: 1.0, opacity: 0.22 },
+  { x: 676, y: 72, r: 1.3, opacity: 0.32 },
+  { x: 842, y: 88, r: 0.9, opacity: 0.18 },
+  { x: 562, y: 804, r: 1.1, opacity: 0.24 },
+  { x: 758, y: 822, r: 1.4, opacity: 0.36 },
+  { x: 904, y: 788, r: 0.8, opacity: 0.17 },
+  { x: 1018, y: 118, r: 1.5, opacity: 0.44, twinkle: true, delay: '-3.2s' },
+  { x: 1336, y: 156, r: 1.2, opacity: 0.3 },
+  { x: 1318, y: 368, r: 1.6, opacity: 0.45, twinkle: true, delay: '-0.9s' },
+  { x: 1014, y: 446, r: 1.1, opacity: 0.26 },
+  { x: 1362, y: 518, r: 0.9, opacity: 0.18 },
+  { x: 1296, y: 618, r: 1.2, opacity: 0.28 },
+  { x: 988, y: 782, r: 1.0, opacity: 0.22 },
+  { x: 1272, y: 792, r: 1.5, opacity: 0.42, twinkle: true, delay: '-4.1s' },
+  { x: 1364, y: 734, r: 1.1, opacity: 0.26 },
+  { x: 1408, y: 244, r: 0.9, opacity: 0.18 },
+]
+
+const RULER_TICKS_Y: ReadonlyArray<number> = [366, 394, 422, 450, 478, 506, 534]
+
+const LEADER_LENGTH = 48
+
+interface CalloutSpec {
+  id: string
+  x: number
+  y: number
+  boxSize: number
+  dotRadius: number
+  angleDeg: number
+  groupOpacity: number
+  line1: string
+  codeA: string
+  codeB: string
+  line3: string
+  line4: string
+}
+
+interface ComputedCallout extends CalloutSpec {
+  bx: number
+  by: number
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  textX: number
+  textY: number
+}
+
+const CALLOUT_SPECS: ReadonlyArray<CalloutSpec> = [
+  {
+    id: '01',
+    x: 146,
+    y: 168,
+    boxSize: 22,
+    dotRadius: 2.0,
+    angleDeg: -22,
+    groupOpacity: 1,
+    line1: 'GATE_SUB',
+    codeA: 'R/UB',
+    codeB: '/T3',
+    line3: '360 A',
+    line4: 'SUB 0598',
+  },
+  {
+    id: '02',
+    x: 1198,
+    y: 258,
+    boxSize: 20,
+    dotRadius: 1.8,
+    angleDeg: 146,
+    groupOpacity: 0.84,
+    line1: 'SYNC_ORB',
+    codeA: 'N/04',
+    codeB: '/P8',
+    line3: '088.4 G',
+    line4: 'ORB 0233',
+  },
+  {
+    id: '03',
+    x: 1048,
+    y: 704,
+    boxSize: 22,
+    dotRadius: 2.0,
+    angleDeg: 28,
+    groupOpacity: 1,
+    line1: 'KERN_SIG',
+    codeA: 'M/04',
+    codeB: '/X0',
+    line3: '274.0 S',
+    line4: 'SIG 0409',
+  },
+  {
+    id: '04',
+    x: 344,
+    y: 562,
+    boxSize: 20,
+    dotRadius: 1.8,
+    angleDeg: -148,
+    groupOpacity: 0.84,
+    line1: 'NODE_ARC',
+    codeA: 'L/14',
+    codeB: '/Q2',
+    line3: '142.8 B',
+    line4: 'ARC 0114',
+  },
+]
+
+const COMPUTED_CALLOUTS: ReadonlyArray<ComputedCallout> = CALLOUT_SPECS.map((spec) => {
+  const half = spec.boxSize / 2
+  const rad = (spec.angleDeg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const edgeDist = half / Math.max(Math.abs(cos), Math.abs(sin))
+  const x1 = spec.x + edgeDist * cos
+  const y1 = spec.y + edgeDist * sin
+  const x2 = x1 + LEADER_LENGTH * cos
+  const y2 = y1 + LEADER_LENGTH * sin
+  const textX = cos >= 0 ? x2 + 10 : x2 - 92
+  return {
+    ...spec,
+    bx: spec.x - half,
+    by: spec.y - half,
+    x1,
+    y1,
+    x2,
+    y2,
+    textX,
+    textY: y2,
+  }
+})
 
 export function SignInPage() {
   const { t } = useTranslation()
@@ -26,6 +174,12 @@ export function SignInPage() {
   } = useQuery({
     queryKey: ['auth-providers'],
     queryFn: () => api.get<AuthProvidersResponse>('/api/v1/auth/providers'),
+  })
+
+  const { data: footerInfo } = useQuery({
+    queryKey: ['system-footer'],
+    queryFn: () => api.get<PublicFooterInfo>('/api/v1/system/footer'),
+    retry: false,
   })
 
   useEffect(() => {
@@ -50,129 +204,370 @@ export function SignInPage() {
     window.location.href = loginUrl
   }
 
+  const rawOwner = footerInfo?.copyright_owner.trim() || t('brand.name')
+  const currentYear = String(new Date().getFullYear())
+  const copyrightText = /^\d{4}\b/.test(rawOwner) ? rawOwner : `${currentYear} ${rawOwner}`
+  const footerHtml = footerInfo?.footer_html.trim() ?? ''
+  const shortCommit = footerInfo?.commit && footerInfo.commit !== 'unknown' ? footerInfo.commit : 'main'
+  const commitFull =
+    footerInfo?.commit_full && footerInfo.commit_full !== 'unknown' ? footerInfo.commit_full : ''
+  const repositoryUrl = (footerInfo?.repository_url || 'https://github.com/preca-hoshino/aethergate').replace(
+    /\/+$/,
+    '',
+  )
+  const commitUrl = commitFull ? `${repositoryUrl}/commit/${commitFull}` : repositoryUrl
+
+  const target03Line3 = isLoading
+    ? 'PROBE..'
+    : isError || !oidcEnabled
+      ? 'ERR 503'
+      : isRedirecting
+        ? 'LNK ...'
+        : '274.0 S'
+
+  const primaryLabel = isLoading
+    ? t('auth.checkingProvider')
+    : isRedirecting
+      ? t('auth.redirectingTo', { provider: providerName })
+      : t('auth.continueWith', { provider: providerName })
+
   return (
-    <div className="bg-background relative grid min-h-svh flex-col lg:grid-cols-[1.15fr_0.85fr] xl:grid-cols-[1.2fr_0.8fr]">
-      {/* Left Split-Screen Brand Stage */}
-      <div className="dark:border-border/60 relative hidden h-full flex-col justify-between overflow-hidden bg-[#07090e] p-10 text-white lg:flex dark:border-r">
-        <div className="bg-login-grid pointer-events-none absolute inset-0" />
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_72%_48%,rgba(255,255,255,0.08),transparent_58%)]" />
-        <BrandLogo className="star-ring-breathe pointer-events-none absolute top-1/2 -right-24 size-[540px] -translate-y-1/2 text-white/[0.06] xl:-right-16 xl:size-[620px]" />
+    <div className="bg-background relative flex min-h-svh flex-col overflow-hidden">
+      {/* Subtle monochrome vignette */}
+      <div
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_55%_48%_at_50%_46%,rgba(15,23,42,0.035),transparent_72%)] dark:bg-[radial-gradient(ellipse_55%_48%_at_50%_46%,rgba(226,232,240,0.035),transparent_72%)]"
+        aria-hidden="true"
+      />
 
-        <div className="relative z-10 flex items-center gap-3 text-lg font-semibold tracking-tight">
-          <BrandLogo className="size-8 text-white" />
-          <span>{t('auth.brandTitle')}</span>
-        </div>
+      {/* Quiet Astronomical Blueprint & Staggered Varied-Angle Micro-Framed Callouts */}
+      <svg
+        viewBox="0 0 1440 900"
+        preserveAspectRatio="xMidYMid slice"
+        fill="none"
+        className="signin-blueprint pointer-events-none absolute inset-0 size-full text-slate-950 dark:text-foreground"
+        aria-hidden="true"
+      >
+        {/* Sweeping dashed ecliptic arc & subtle secondary transit arc */}
+        <path
+          d="M -60 660 Q 720 230 1500 500"
+          stroke="currentColor"
+          strokeWidth="0.8"
+          strokeOpacity="var(--bp-arc)"
+          strokeDasharray="3 8"
+        />
+        <path
+          d="M 140 860 Q 720 480 1380 120"
+          stroke="currentColor"
+          strokeWidth="0.65"
+          strokeOpacity="calc(var(--bp-arc) * 0.65)"
+          strokeDasharray="2 10"
+        />
 
-        <div className="relative z-10 max-w-lg space-y-5">
-          <Badge variant="outline" className="gap-2 border-white/15 bg-white/[0.04] text-zinc-300">
-            <span className="size-1.5 rounded-full bg-emerald-400" />
-            <span>{t('auth.badge')}</span>
-          </Badge>
+        {/* Quiet orbital tick intersections on primary ecliptic arc */}
+        <g stroke="currentColor" strokeWidth="0.75" strokeOpacity="var(--bp-ticks)">
+          <line x1="362" y1="422" x2="362" y2="434" />
+          <line x1="1086" y1="378" x2="1086" y2="390" />
+        </g>
+        <g
+          fill="currentColor"
+          fillOpacity="var(--bp-muted)"
+          fontSize="8.5"
+          fontFamily="var(--font-mono)"
+          letterSpacing="0.06em"
+        >
+          <text x="370" y="424">
+            RA 04h 18m
+          </text>
+          <text x="1094" y="381">
+            DEC +21° 44′
+          </text>
+        </g>
 
-          <div className="space-y-2.5">
-            <h1 className="text-3xl leading-[1.18] font-semibold tracking-tight xl:text-4xl">
-              {t('auth.heroHeadline')}
-            </h1>
-            <p className="text-sm text-zinc-400">{t('auth.heroDescription')}</p>
-          </div>
+        {/* Edge calibration ruler ticks */}
+        <g stroke="currentColor" strokeWidth="0.75" strokeOpacity="var(--bp-ticks)">
+          {RULER_TICKS_Y.map((ty) => {
+            const len = ty === 450 ? 9 : 4.5
+            return (
+              <g key={`tick-${ty}`}>
+                <line x1={28} y1={ty} x2={28 + len} y2={ty} />
+                <line x1={1412 - len} y1={ty} x2={1412} y2={ty} />
+              </g>
+            )
+          })}
+        </g>
 
-          <div className="flex flex-wrap gap-2 pt-1">
-            {PROTOCOLS.map((proto) => (
-              <span
-                key={proto}
-                className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1 font-mono text-xs text-zinc-300"
+        {/* Sparse quiet starfield */}
+        {STAR_FIELD.map((star) => (
+          <circle
+            key={`${star.x}-${star.y}`}
+            cx={star.x}
+            cy={star.y}
+            r={star.r}
+            fill="currentColor"
+            fillOpacity={star.twinkle ? undefined : `calc(${star.opacity} * var(--bp-star-boost))`}
+            className={star.twinkle ? 'signin-star-twinkle' : undefined}
+            style={star.delay ? { animationDelay: star.delay } : undefined}
+          />
+        ))}
+
+        {/* 4 Staggered Single-Star Micro-Boxes with Varied Angles & Uniform-Length Leaders */}
+        {COMPUTED_CALLOUTS.map((target) => {
+          const line3Text = target.id === '03' ? target03Line3 : target.line3
+
+          return (
+            <g key={target.id} opacity={target.groupOpacity}>
+              <rect
+                x={target.bx}
+                y={target.by}
+                width={target.boxSize}
+                height={target.boxSize}
+                stroke="currentColor"
+                strokeWidth="0.75"
+                strokeOpacity="var(--bp-box)"
+              />
+
+              <g stroke="currentColor" strokeWidth="1.15" strokeOpacity="var(--bp-corner)">
+                <polyline
+                  points={`${target.bx},${target.by + 4} ${target.bx},${target.by} ${target.bx + 4},${target.by}`}
+                />
+                <polyline
+                  points={`${target.bx + target.boxSize - 4},${target.by} ${target.bx + target.boxSize},${target.by} ${target.bx + target.boxSize},${target.by + 4}`}
+                />
+                <polyline
+                  points={`${target.bx},${target.by + target.boxSize - 4} ${target.bx},${target.by + target.boxSize} ${target.bx + 4},${target.by + target.boxSize}`}
+                />
+                <polyline
+                  points={`${target.bx + target.boxSize - 4},${target.by + target.boxSize} ${target.bx + target.boxSize},${target.by + target.boxSize} ${target.bx + target.boxSize},${target.by + target.boxSize - 4}`}
+                />
+              </g>
+
+              <text
+                x={target.bx}
+                y={target.by - 4.5}
+                fill="currentColor"
+                fillOpacity="var(--bp-muted)"
+                fontSize="7.5"
+                fontFamily="var(--font-mono)"
+                letterSpacing="0.08em"
               >
-                {proto}
-              </span>
-            ))}
-          </div>
-        </div>
+                {target.id}
+              </text>
 
-        <div className="relative z-10 text-xs text-zinc-500">{t('auth.heroFooter')}</div>
-      </div>
+              <circle
+                cx={target.x}
+                cy={target.y}
+                r={target.dotRadius}
+                fill="currentColor"
+                fillOpacity="var(--bp-text-1)"
+              />
 
-      {/* Right Sign-In Column */}
-      <div className="relative flex min-h-svh flex-col items-center justify-center p-6 lg:p-10">
-        <div className="absolute top-4 right-4 flex items-center gap-1">
+              <line
+                x1={target.x1.toFixed(1)}
+                y1={target.y1.toFixed(1)}
+                x2={target.x2.toFixed(1)}
+                y2={target.y2.toFixed(1)}
+                stroke="currentColor"
+                strokeWidth="0.8"
+                strokeOpacity="var(--bp-leader)"
+              />
+              <circle
+                cx={target.x2.toFixed(1)}
+                cy={target.y2.toFixed(1)}
+                r="1.4"
+                fill="currentColor"
+                fillOpacity="var(--bp-leader)"
+              />
+
+              <g fontFamily="var(--font-mono)" fill="currentColor">
+                <text
+                  x={target.textX.toFixed(1)}
+                  y={(target.textY - 17).toFixed(1)}
+                  fillOpacity="var(--bp-text-2)"
+                  fontSize="9.5"
+                  letterSpacing="0.06em"
+                >
+                  {target.line1}
+                </text>
+                <text
+                  x={target.textX.toFixed(1)}
+                  y={(target.textY - 6.5).toFixed(1)}
+                  fillOpacity="var(--bp-text-3)"
+                  fontSize="8.5"
+                  letterSpacing="0.05em"
+                >
+                  {target.codeA}
+                </text>
+                <text
+                  x={(target.textX + 48).toFixed(1)}
+                  y={(target.textY - 6.5).toFixed(1)}
+                  fillOpacity="var(--bp-text-3)"
+                  fontSize="8.5"
+                  letterSpacing="0.05em"
+                >
+                  {target.codeB}
+                </text>
+                <text
+                  x={target.textX.toFixed(1)}
+                  y={(target.textY + 3.2).toFixed(1)}
+                  fillOpacity="var(--bp-text-2)"
+                  fontSize="9"
+                  letterSpacing="0.04em"
+                >
+                  {line3Text}
+                </text>
+                <text
+                  x={target.textX.toFixed(1)}
+                  y={(target.textY + 20).toFixed(1)}
+                  fillOpacity="var(--bp-text-1)"
+                  fontSize="14.5"
+                  fontWeight="600"
+                  letterSpacing="0.03em"
+                >
+                  {target.line4}
+                </text>
+              </g>
+            </g>
+          )
+        })}
+      </svg>
+
+      {/* Full-width top bar aligned identically to /terms and /privacy */}
+      <header className="relative z-20 flex h-14 w-full items-center justify-between px-4 sm:h-16 sm:px-8">
+        <Link to="/sign-in" className="flex items-center gap-2.5 text-sm font-semibold">
+          <BrandLogo className="text-foreground size-7" />
+          <span>{t('brand.name')}</span>
+        </Link>
+        <div className="flex items-center gap-1">
           <LanguageSwitch />
           <ThemeSwitch />
         </div>
+      </header>
 
-        <div className="w-full max-w-[400px] space-y-6">
-          <div className="flex flex-col items-center gap-2.5 text-center lg:hidden">
-            <BrandLogo className="text-foreground size-12" />
-            <span className="text-base font-semibold tracking-tight">{t('auth.brandTitle')}</span>
+      {/* Centered gate stage */}
+      <main className="relative z-10 flex flex-1 items-center justify-center px-4 py-6 sm:px-6 sm:py-8">
+        <div className="-mt-2 w-full max-w-[408px] sm:-mt-3">
+          <div className="flex flex-col items-center text-center">
+            <BrandLogo className="text-foreground size-12 sm:size-16" />
+            <h1 className="mt-3.5 text-xl font-semibold tracking-[-0.02em] sm:mt-4 sm:text-2xl">
+              {t('auth.brandTitle')}
+            </h1>
+            <p className="text-foreground/75 dark:text-muted-foreground mt-1 text-xs sm:mt-1.5 sm:text-sm">
+              {t('auth.heroHeadline')}
+            </p>
           </div>
 
-          <Card className="border-0 shadow-none sm:border sm:shadow-sm">
-            <CardHeader className="space-y-1.5 text-center">
-              <CardTitle className="text-xl font-semibold tracking-tight sm:text-2xl">
-                {t('auth.signInTitle')}
-              </CardTitle>
-              <CardDescription>{t('auth.signInDescription')}</CardDescription>
-            </CardHeader>
+          <div className="mt-6 rounded-xl border border-slate-900/[0.08] bg-white/65 p-5 shadow-[0_22px_50px_-14px_rgba(15,23,42,0.16),0_8px_20px_-8px_rgba(15,23,42,0.08)] backdrop-blur-md sm:mt-7 sm:p-6 dark:border-white/[0.08] dark:bg-white/[0.025] dark:shadow-[0_28px_64px_-14px_rgba(0,0,0,0.88),0_12px_28px_-10px_rgba(0,0,0,0.65),inset_0_1px_0_0_rgba(255,255,255,0.05)]">
+            <div className="border-border/70 text-foreground/70 dark:text-muted-foreground/75 mb-4 flex items-center justify-between gap-2 border-b pb-3 font-mono text-[10px] tracking-[0.11em] uppercase sm:tracking-[0.14em]">
+              <span className="shrink-0">CORE // 1.14+</span>
+              <span className="truncate">VLESS · HY2 · TUIC · ANYTLS</span>
+            </div>
 
-            <CardContent className="space-y-4">
+            <p className="text-foreground/75 dark:text-muted-foreground truncate text-center text-xs sm:text-[13px]">
+              {t('auth.signInCompactDesc')}
+            </p>
+
+            {isError ? (
               <Button
+                type="button"
+                variant="outline"
                 size="lg"
-                className="group h-11 w-full justify-between"
-                disabled={isLoading || isError || !oidcEnabled || isRedirecting}
-                onClick={handleOidcJump}
+                onClick={() => {
+                  void refetch()
+                }}
+                className="group border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive dark:border-destructive/40 dark:bg-destructive/15 dark:hover:bg-destructive/22 mt-5 h-11 w-full justify-between rounded-md px-4 text-xs font-medium sm:text-sm"
               >
-                <span className="flex items-center gap-2">
-                  {isLoading || isRedirecting ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Lock className="size-4" />
-                  )}
-                  <span>
-                    {isLoading
-                      ? t('auth.checkingProvider')
-                      : isRedirecting
-                        ? t('auth.redirectingTo', { provider: providerName })
-                        : t('auth.continueWith', { provider: providerName })}
-                  </span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <AlertCircle className="size-4 shrink-0" />
+                  <span className="truncate">{t('auth.providerRetryAction')}</span>
                 </span>
-                <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+                <RefreshCw className="size-4 shrink-0 transition-transform group-hover:rotate-45" />
               </Button>
+            ) : !isLoading && !oidcEnabled ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                disabled
+                className="border-border bg-muted/50 text-muted-foreground mt-5 h-11 w-full justify-between rounded-md px-4 text-xs font-medium sm:text-sm"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <AlertCircle className="size-4 shrink-0" />
+                  <span className="truncate">{t('auth.oidcDisabledButton')}</span>
+                </span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="lg"
+                disabled={isLoading || isRedirecting}
+                onClick={handleOidcJump}
+                className="group mt-5 h-11 w-full justify-between rounded-md bg-gradient-to-b from-slate-900 to-slate-950 px-4 text-sm font-medium text-white shadow-[0_1px_0_0_rgba(255,255,255,0.14)_inset,0_10px_24px_-10px_rgba(15,23,42,0.45)] hover:bg-transparent hover:from-slate-800 hover:to-slate-900 dark:from-white dark:to-slate-200 dark:text-slate-950 dark:shadow-[0_1px_0_0_rgba(255,255,255,0.7)_inset,0_10px_28px_-10px_rgba(148,163,184,0.35)] dark:hover:from-white dark:hover:to-slate-100 dark:hover:brightness-105"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {isLoading || isRedirecting ? (
+                    <Loader2 className="size-4 shrink-0 animate-spin" />
+                  ) : (
+                    <Lock className="size-4 shrink-0" />
+                  )}
+                  <span className="truncate">{primaryLabel}</span>
+                </span>
+                <ArrowRight className="size-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
+              </Button>
+            )}
 
-              {isError && (
-                <div className="border-destructive/30 bg-destructive/5 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
-                  <span className="text-destructive">{t('auth.providerError')}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => {
-                      void refetch()
-                    }}
-                  >
-                    <RefreshCw className="size-3" />
-                    <span>{t('auth.retryCheck')}</span>
-                  </Button>
-                </div>
-              )}
-
-              {!isLoading && !isError && !oidcEnabled && (
-                <p className="text-destructive text-center text-xs">{t('auth.oidcDisabledHint')}</p>
-              )}
-
-              <div className="text-muted-foreground flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-1 text-xs">
-                <span>{t('auth.localLoginDisabled')}</span>
-                <span aria-hidden="true">·</span>
-                <Link to="/terms" className="hover:text-foreground underline-offset-4 hover:underline">
-                  {t('legal.termsTab')}
-                </Link>
-                <span aria-hidden="true">·</span>
-                <Link to="/privacy" className="hover:text-foreground underline-offset-4 hover:underline">
-                  {t('legal.privacyTab')}
-                </Link>
-              </div>
-            </CardContent>
-          </Card>
+            <div className="border-border/60 text-foreground/70 dark:text-muted-foreground/80 mt-4 flex justify-center gap-2 border-t pt-3.5 text-xs">
+              <Link to="/terms" className="hover:text-foreground transition-colors underline-offset-4 hover:underline">
+                {t('legal.termsTab')}
+              </Link>
+              <span aria-hidden="true">·</span>
+              <Link to="/privacy" className="hover:text-foreground transition-colors underline-offset-4 hover:underline">
+                {t('legal.privacyTab')}
+              </Link>
+            </div>
+          </div>
         </div>
-      </div>
+      </main>
+
+      {/* 3-slot bottom bar: copyright (left) · custom HTML (center) · git commit (right) */}
+      <footer className="text-foreground/70 dark:text-muted-foreground/75 relative z-10 grid grid-cols-2 items-center gap-x-4 gap-y-1.5 px-4 py-4 text-xs sm:grid-cols-[1fr_auto_1fr] sm:px-8 sm:py-5">
+        <div className="order-1 inline-flex min-w-0 items-center gap-1.5 justify-self-start">
+          <Copyright className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{copyrightText}</span>
+        </div>
+
+        <div
+          className={cn(
+            'order-3 col-span-2 min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 justify-self-center text-center sm:order-2 sm:col-span-1 hover:[&_a]:text-foreground [&_a]:underline-offset-4 [&_a]:transition-colors hover:[&_a]:underline',
+            footerHtml ? 'flex' : 'hidden sm:flex',
+          )}
+          dangerouslySetInnerHTML={footerHtml ? { __html: footerHtml } : undefined}
+        />
+
+        <a
+          href={commitUrl}
+          target="_blank"
+          rel="noreferrer"
+          title={commitFull || repositoryUrl}
+          className="hover:text-foreground order-2 inline-flex items-center gap-1.5 justify-self-end font-mono transition-colors sm:order-3"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="size-3.5 shrink-0"
+            aria-hidden="true"
+          >
+            <path d="M8 20V4" />
+            <path d="m4 8 4-4 4 4" />
+            <path d="M8 17a5 5 0 0 1 5-5h6" />
+            <path d="m15.5 8.5 3.5 3.5-3.5 3.5" />
+          </svg>
+          <span>{shortCommit}</span>
+        </a>
+      </footer>
     </div>
   )
 }

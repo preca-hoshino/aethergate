@@ -211,6 +211,14 @@ export interface AboutInfo {
   icon_svg_url: string
 }
 
+export interface PublicFooterInfo {
+  copyright_owner: string
+  footer_html: string
+  commit: string
+  commit_full: string
+  repository_url: string
+}
+
 export interface NodeMonthlyTraffic {
   node_id: string
   node_name: string
