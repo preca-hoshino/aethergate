@@ -1,46 +1,172 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Clock, Copy, QrCode, ShieldCheck } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Clock, GitBranch, RefreshCw, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { currentStatMonth, formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
-import type { PortalSubscriptionLink, PortalSummary } from '@/types/api'
-import { RegionFlag } from '@/components/region-flag'
+import { currentStatMonth } from '@/lib/formatters'
+import { cn } from '@/lib/utils'
+import type { PortalNodeUsage, PortalSummary, UserSessionRow } from '@/types/api'
+import { NodeSummaryCell } from '@/components/entity-summary-cell'
+import { LiveSessionsDialog, type LiveSessionEntry } from '@/components/live-sessions-dialog'
+import { PortalKpiGrid } from '@/components/portal/portal-kpi-grid'
+import { PortalNodeCard } from '@/components/portal/portal-node-card'
+import { PortalSubscriptionHub } from '@/components/portal/portal-subscription-hub'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
+type NodeFilter = 'all' | 'online' | 'relay'
+type NodeSort = 'default' | 'traffic' | 'active'
+
+function sortNodes(nodes: PortalNodeUsage[], sortBy: NodeSort): PortalNodeUsage[] {
+  const list = [...nodes]
+  list.sort((a, b) => {
+    if (sortBy === 'traffic') {
+      const diff = b.uplink_bytes + b.downlink_bytes - (a.uplink_bytes + a.downlink_bytes)
+      return diff !== 0 ? diff : a.node_name.localeCompare(b.node_name)
+    }
+    if (sortBy === 'active') {
+      const diff = b.active_connections - a.active_connections
+      if (diff !== 0) return diff
+      const devDiff = b.active_devices - a.active_devices
+      return devDiff !== 0 ? devDiff : a.node_name.localeCompare(b.node_name)
+    }
+    const onlineRank = (s: string) => (s === 'online' ? 0 : s === 'degraded' ? 1 : 2)
+    const rankDiff = onlineRank(a.status) - onlineRank(b.status)
+    if (rankDiff !== 0) return rankDiff
+    const activeDiff = b.active_connections - a.active_connections
+    if (activeDiff !== 0) return activeDiff
+    const trafficDiff = b.uplink_bytes + b.downlink_bytes - (a.uplink_bytes + a.downlink_bytes)
+    return trafficDiff !== 0 ? trafficDiff : a.node_name.localeCompare(b.node_name)
+  })
+  return list
+}
+
 export function PortalPage() {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const month = currentStatMonth()
-  const [subFormat, setSubFormat] = useState<'mihomo' | 'singbox' | 'uri'>('mihomo')
 
-  const { data: summary, isLoading } = useQuery({
+  const [nodeSearch, setNodeSearch] = useState('')
+  const [nodeFilter, setNodeFilter] = useState<NodeFilter>('all')
+  const [nodeSort, setNodeSort] = useState<NodeSort>('default')
+  const [sessionsOpen, setSessionsOpen] = useState(false)
+  const [sessionsNodeFilter, setSessionsNodeFilter] = useState<{
+    nodeId: string
+    nodeName: string
+  } | null>(null)
+
+  const {
+    data: summary,
+    isLoading,
+    isFetching,
+    refetch,
+  } = useQuery({
     queryKey: ['portal-summary', month],
     queryFn: () => api.get<PortalSummary>(`/api/v1/portal/summary?month=${month}`),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   })
 
-  const { data: links = [] } = useQuery({
-    queryKey: ['portal-subscriptions'],
-    queryFn: () => api.get<PortalSubscriptionLink[]>('/api/v1/portal/subscriptions'),
-    enabled: Boolean(summary?.proxy_enabled),
+  const { data: sessions = [], isLoading: sessionsLoading } = useQuery({
+    queryKey: ['portal-sessions'],
+    queryFn: () => api.get<UserSessionRow[]>('/api/v1/portal/sessions'),
+    enabled: sessionsOpen && Boolean(summary?.proxy_enabled),
   })
+
+  const resetTokenMutation = useMutation({
+    mutationFn: () => api.post<{ subscription_url: string }>('/api/v1/portal/reset-sub-token'),
+    onSuccess: (res) => {
+      queryClient.setQueryData<PortalSummary>(['portal-summary', month], (prev) =>
+        prev ? { ...prev, subscription_url: res.subscription_url } : prev,
+      )
+      toast.success(t('portal.subscription.resetSuccess'))
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t('common.error'))
+    },
+  })
+
+  const kickSessionMutation = useMutation({
+    mutationFn: (payload: { nodeId: string; clientIp: string }) =>
+      api.post('/api/v1/portal/sessions/kick', {
+        node_id: payload.nodeId,
+        client_ip: payload.clientIp,
+      }),
+    onSuccess: (_res, vars) => {
+      toast.success(t('portal.sessions.kickedToast', { ip: vars.clientIp }))
+      void queryClient.invalidateQueries({ queryKey: ['portal-sessions'] })
+      void queryClient.invalidateQueries({ queryKey: ['portal-summary', month] })
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : t('common.error'))
+    },
+  })
+
+  const filteredNodes = useMemo(() => {
+    const nodes = summary?.node_usage ?? []
+    const q = nodeSearch.trim().toLowerCase()
+    const filtered = nodes.filter((node) => {
+      if (nodeFilter === 'online' && node.status !== 'online') return false
+      if (nodeFilter === 'relay' && !node.parent_node_id) return false
+      if (!q) return true
+      return (
+        node.node_name.toLowerCase().includes(q) ||
+        node.region.toLowerCase().includes(q) ||
+        node.location.toLowerCase().includes(q)
+      )
+    })
+    return sortNodes(filtered, nodeSort)
+  }, [summary?.node_usage, nodeSearch, nodeFilter, nodeSort])
+
+  const sessionEntries: LiveSessionEntry[] = useMemo(() => {
+    const scoped = sessionsNodeFilter
+      ? sessions.filter((s) => s.node_id === sessionsNodeFilter.nodeId)
+      : sessions
+    return scoped.map((sess) => ({
+      key: `${sess.node_id}:${sess.client_ip}`,
+      primaryTitle: sess.node_name,
+      primarySubtitle: sess.node_location,
+      primaryContent: (
+        <NodeSummaryCell region={sess.node_region} location={sess.node_location} name={sess.node_name} />
+      ),
+      clientIp: sess.client_ip,
+      connectionCount: sess.connection_count,
+      lastSeenAt: sess.last_seen_at,
+      canKick: true,
+      onKick: () => {
+        kickSessionMutation.mutate({ nodeId: sess.node_id, clientIp: sess.client_ip })
+      },
+    }))
+  }, [sessions, sessionsNodeFilter, kickSessionMutation])
 
   if (isLoading || !summary) {
     return (
       <div className="space-y-6">
-        <Skeleton className="h-12 w-64" />
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Skeleton className="h-24 rounded-xl" />
-          <Skeleton className="h-24 rounded-xl" />
-          <Skeleton className="h-24 rounded-xl" />
+        <Skeleton className="h-12 w-56" />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
+          <Skeleton className="h-28 rounded-xl" />
         </div>
-        <Skeleton className="h-52 w-full rounded-xl" />
+        <Skeleton className="h-44 w-full rounded-xl" />
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <Skeleton className="h-44 rounded-xl" />
+          <Skeleton className="h-44 rounded-xl" />
+          <Skeleton className="h-44 rounded-xl" />
+        </div>
       </div>
     )
   }
@@ -61,144 +187,171 @@ export function PortalPage() {
     )
   }
 
-  const formattedSubUrl =
-    subFormat === 'uri' ? summary.subscription_url : `${summary.subscription_url}?format=${subFormat}`
+  if (summary.account_type === 'relay') {
+    return (
+      <div className="mx-auto max-w-xl py-10">
+        <Card>
+          <CardHeader>
+            <div className="bg-muted text-muted-foreground mb-2 flex size-10 items-center justify-center rounded-lg">
+              <GitBranch className="size-5" />
+            </div>
+            <CardTitle>{t('portal.relayTitle')}</CardTitle>
+            <CardDescription>{t('portal.relayDesc')}</CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    )
+  }
 
-  const formatLabel =
-    subFormat === 'mihomo'
-      ? t('portal.subscription.formats.mihomo')
-      : subFormat === 'singbox'
-        ? t('portal.subscription.formats.singbox')
-        : t('portal.subscription.formats.uri')
+  const totalUserTraffic = summary.uplink_bytes + summary.downlink_bytes
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t('portal.title')}</h1>
-        <p className="text-muted-foreground text-sm">
-          {t('portal.subtitle', { month, username: summary.proxy_username })}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight">{t('portal.title')}</h1>
+            <Badge variant="success">{t('users.accessStates.enabled')}</Badge>
+          </div>
+          <p className="text-muted-foreground font-mono text-xs">
+            {t('portal.subtitle', { month, username: summary.proxy_username })}
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label={t('portal.refresh')}
+          title={t('portal.refresh')}
+          disabled={isFetching}
+          onClick={() => {
+            void refetch()
+          }}
+        >
+          <RefreshCw className={cn('size-4', isFetching && 'animate-spin')} />
+        </Button>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">{t('portal.kpi.monthlyTotal')}</CardTitle>
-          </CardHeader>
-          <CardContent className="text-2xl font-bold">
-            {formatBytes(summary.uplink_bytes + summary.downlink_bytes)}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">{t('portal.kpi.uplinkDownlink')}</CardTitle>
-          </CardHeader>
-          <CardContent className="font-mono text-sm">
-            ↑ {formatBytes(summary.uplink_bytes)} · ↓ {formatBytes(summary.downlink_bytes)}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">{t('portal.kpi.peakBandwidth')}</CardTitle>
-          </CardHeader>
-          <CardContent className="font-mono text-sm">
-            ↓ {formatBytesPerSecAsBps(summary.peak_downlink_bps)}
-          </CardContent>
-        </Card>
-      </div>
+      <PortalKpiGrid
+        summary={summary}
+        onOpenSessions={() => {
+          setSessionsNodeFilter(null)
+          setSessionsOpen(true)
+        }}
+      />
 
-      <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <QrCode className="size-4" />
-              <span>{t('portal.subscription.title')}</span>
-            </CardTitle>
-            <CardDescription>{t('portal.subscription.desc')}</CardDescription>
-          </div>
-          <Tabs
-            value={subFormat}
-            onValueChange={(v) => {
-              setSubFormat(v as typeof subFormat)
-            }}
-          >
-            <TabsList>
-              <TabsTrigger value="mihomo">{t('portal.subscription.formats.mihomo')}</TabsTrigger>
-              <TabsTrigger value="singbox">{t('portal.subscription.formats.singbox')}</TabsTrigger>
-              <TabsTrigger value="uri">{t('portal.subscription.formats.uri')}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </CardHeader>
-        <CardContent className="flex flex-col items-start gap-6 sm:flex-row sm:items-center">
-          <div className="rounded-lg border bg-white p-3">
-            <QRCodeSVG value={formattedSubUrl} size={132} />
-          </div>
-          <div className="w-full flex-1 space-y-3">
-            <div className="flex gap-2">
-              <Input readOnly value={formattedSubUrl} className="font-mono text-xs" />
-              <Button
-                variant="outline"
-                onClick={() => {
-                  void navigator.clipboard.writeText(formattedSubUrl)
-                  toast.success(t('portal.subscription.copiedToast', { format: formatLabel }))
+      <PortalSubscriptionHub
+        subscriptionUrl={summary.subscription_url}
+        isResetting={resetTokenMutation.isPending}
+        onResetToken={() => {
+          resetTokenMutation.mutate()
+        }}
+      />
+
+      <div className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="text-base font-semibold tracking-tight">
+            {t('portal.nodes.title', { count: summary.node_usage.length })}
+          </h2>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-44 flex-1 sm:w-48 sm:flex-initial">
+              <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+              <Input
+                value={nodeSearch}
+                onChange={(e) => {
+                  setNodeSearch(e.target.value)
                 }}
-              >
-                <Copy className="size-4" />
-                <span>{t('common.copy')}</span>
-              </Button>
+                placeholder={t('portal.nodes.searchPlaceholder')}
+                className="h-8 ps-8 text-xs"
+              />
             </div>
-            <div className="flex flex-wrap gap-2">
-              {summary.node_usage.map((n) => (
-                <Badge key={n.node_id} variant={n.status === 'online' ? 'success' : 'secondary'}>
-                  <ShieldCheck className="size-3" />
-                  <RegionFlag region={n.region} className="text-xs" />
-                  <span>
-                    {n.node_name}: {formatBytes(n.uplink_bytes + n.downlink_bytes)}
-                  </span>
-                </Badge>
-              ))}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">{t('portal.directLinks.title', { count: links.length })}</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {links.length === 0 ? (
-            <p className="text-muted-foreground py-6 text-center text-sm">{t('portal.directLinks.empty')}</p>
-          ) : (
-            links.map((item) => (
-              <div
-                key={`${item.node_id}-${item.inbound_tag}`}
-                className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <RegionFlag region={item.region} className="text-base" />
-                    <span className="font-medium">{item.node_name}</span>
-                    <Badge variant="outline">{item.protocol}</Badge>
-                  </div>
-                  <div className="text-muted-foreground truncate font-mono text-xs">{item.uri}</div>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(item.uri)
-                    toast.success(t('portal.directLinks.copiedToast', { protocol: item.protocol }))
-                  }}
-                >
-                  <Copy className="size-3.5" />
-                  <span>{t('portal.directLinks.copyUri')}</span>
-                </Button>
-              </div>
-            ))
-          )}
-        </CardContent>
-      </Card>
+            <Tabs
+              value={nodeFilter}
+              onValueChange={(v) => {
+                setNodeFilter(v as NodeFilter)
+              }}
+            >
+              <TabsList className="h-8">
+                <TabsTrigger value="all" className="px-2.5 text-xs">
+                  {t('portal.nodes.filterAll')}
+                </TabsTrigger>
+                <TabsTrigger value="online" className="px-2.5 text-xs">
+                  {t('portal.nodes.filterOnline')}
+                </TabsTrigger>
+                <TabsTrigger value="relay" className="px-2.5 text-xs">
+                  {t('portal.nodes.filterRelay')}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            <Select
+              value={nodeSort}
+              onValueChange={(v) => {
+                setNodeSort(v as NodeSort)
+              }}
+            >
+              <SelectTrigger className="h-8 w-24 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">{t('portal.nodes.sortDefault')}</SelectItem>
+                <SelectItem value="traffic">{t('portal.nodes.sortTraffic')}</SelectItem>
+                <SelectItem value="active">{t('portal.nodes.sortActive')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        {summary.node_usage.length === 0 ? (
+          <div className="text-muted-foreground rounded-xl border py-10 text-center text-sm">
+            {t('portal.nodes.empty')}
+          </div>
+        ) : filteredNodes.length === 0 ? (
+          <div className="text-muted-foreground rounded-xl border py-10 text-center text-sm">
+            {t('portal.nodes.emptyFiltered')}
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {filteredNodes.map((node) => (
+              <PortalNodeCard
+                key={node.node_id}
+                node={node}
+                totalUserTraffic={totalUserTraffic}
+                onOpenSessions={() => {
+                  setSessionsNodeFilter({ nodeId: node.node_id, nodeName: node.node_name })
+                  setSessionsOpen(true)
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <LiveSessionsDialog
+        open={sessionsOpen}
+        onOpenChange={setSessionsOpen}
+        title={
+          sessionsNodeFilter
+            ? t('portal.sessions.nodeTitle', { name: sessionsNodeFilter.nodeName })
+            : t('portal.sessions.title')
+        }
+        description={t('portal.sessions.desc')}
+        isLoading={sessionsLoading}
+        loadingLabel={t('portal.loading')}
+        emptyLabel={t('portal.sessions.empty')}
+        doneLabel={t('common.done')}
+        primaryColumnLabel={t('users.sessionsDialog.node')}
+        clientIpLabel={t('users.sessionsDialog.clientIp')}
+        connectionsLabel={t('users.sessionsDialog.connections')}
+        lastSeenLabel={t('users.sessionsDialog.lastSeen')}
+        actionsLabel={t('common.actions')}
+        kickLabel={t('portal.sessions.kick')}
+        isKicking={kickSessionMutation.isPending}
+        rows={sessionEntries}
+      />
     </div>
   )
 }

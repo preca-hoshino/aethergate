@@ -110,6 +110,7 @@ export function LiveSessionsDialog({
   rows,
 }: LiveSessionsDialogProps) {
   const { i18n } = useTranslation()
+  const hasKickAction = rows.some((sess) => sess.canKick)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -136,7 +137,7 @@ export function LiveSessionsDialog({
                     <TableHead>{primaryColumnLabel}</TableHead>
                     <TableHead>{connectionsLabel}</TableHead>
                     <TableHead>{lastSeenLabel}</TableHead>
-                    <TableHead className="text-right">{actionsLabel}</TableHead>
+                    {hasKickAction && <TableHead className="text-right">{actionsLabel}</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -157,20 +158,22 @@ export function LiveSessionsDialog({
                       <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
                         {formatDateTime(sess.lastSeenAt, i18n.language)}
                       </TableCell>
-                      <TableCell className="text-right">
-                        {sess.canKick ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive h-7 px-2 text-xs"
-                            disabled={isKicking}
-                            onClick={sess.onKick}
-                          >
-                            <UserX className="size-3.5" />
-                            <span>{kickLabel}</span>
-                          </Button>
-                        ) : null}
-                      </TableCell>
+                      {hasKickAction && (
+                        <TableCell className="text-right">
+                          {sess.canKick ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive hover:text-destructive h-7 px-2 text-xs"
+                              disabled={isKicking}
+                              onClick={sess.onKick}
+                            >
+                              <UserX className="size-3.5" />
+                              <span>{kickLabel}</span>
+                            </Button>
+                          ) : null}
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>

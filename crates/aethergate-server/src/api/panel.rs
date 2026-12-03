@@ -2913,17 +2913,18 @@ pub async fn replace_user_grants(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/v1/users/{id}/reset-sub-token`
-pub async fn reset_user_sub_token(
-    State(state): State<AppState>,
-    AdminUser(admin): AdminUser,
-    Path(user_id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
+/// Generates a fresh subscription token for `target_user_id` and records an audit event.
+async fn reset_user_sub_token_inner(
+    state: &AppState,
+    actor_user_id: Uuid,
+    audit_action: &str,
+    target_user_id: Uuid,
+) -> AppResult<String> {
     let new_token = generate_random_token(24);
     let res = sqlx::query(
         "UPDATE users SET sub_token = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL",
     )
-    .bind(user_id)
+    .bind(target_user_id)
     .bind(&new_token)
     .execute(&state.db)
     .await?;
@@ -2932,15 +2933,26 @@ pub async fn reset_user_sub_token(
     }
 
     record_audit_log(
-        &state,
-        admin.id,
-        "user.sub_token.reset",
+        state,
+        actor_user_id,
+        audit_action,
         "user",
-        Some(&user_id.to_string()),
+        Some(&target_user_id.to_string()),
         json!({}),
     )
     .await?;
 
+    Ok(new_token)
+}
+
+/// `POST /api/v1/users/{id}/reset-sub-token`
+pub async fn reset_user_sub_token(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(user_id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let new_token =
+        reset_user_sub_token_inner(&state, admin.id, "user.sub_token.reset", user_id).await?;
     Ok(Json(json!({ "sub_token": new_token })))
 }
 
@@ -3064,22 +3076,11 @@ pub struct UserSessionDto {
     pub last_seen_at: DateTime<Utc>,
 }
 
-/// `GET /api/v1/users/{id}/sessions` - lists active device IPs and connection counts per node.
-pub async fn list_user_sessions(
-    State(state): State<AppState>,
-    AdminUser(_admin): AdminUser,
-    Path(user_id): Path<Uuid>,
-) -> AppResult<Json<Vec<UserSessionDto>>> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL)",
-    )
-    .bind(user_id)
-    .fetch_one(&state.db)
-    .await?;
-    if !exists {
-        return Err(AppError::NotFound("user not found".to_owned()));
-    }
-
+/// Loads live device IP sessions across online nodes for `user_id`.
+async fn fetch_user_active_sessions(
+    state: &AppState,
+    user_id: Uuid,
+) -> AppResult<Vec<UserSessionDto>> {
     let rows = sqlx::query_as::<_, UserSessionDto>(
         r"
         SELECT
@@ -3104,34 +3105,32 @@ pub async fn list_user_sessions(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(rows))
+    Ok(rows)
 }
 
-/// `POST /api/v1/users/{id}/kick` - kicks user's live proxy connections across granted nodes (optionally filtered by node/IP).
-pub async fn kick_user_connections(
-    State(state): State<AppState>,
-    AdminUser(admin): AdminUser,
-    Path(user_id): Path<Uuid>,
-    body: axum::body::Bytes,
-) -> AppResult<Json<Value>> {
-    let req: KickUserRequest = if body.is_empty() {
-        KickUserRequest::default()
+/// Parses an optional JSON kick request body (empty body yields default unfiltered request).
+fn parse_kick_request(body: &[u8]) -> AppResult<KickUserRequest> {
+    if body.is_empty() {
+        Ok(KickUserRequest::default())
     } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| AppError::BadRequest(format!("invalid kick payload: {e}")))?
-    };
+        serde_json::from_slice(body)
+            .map_err(|e| AppError::BadRequest(format!("invalid kick payload: {e}")))
+    }
+}
 
-    let proxy_username: String =
-        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1 AND deleted_at IS NULL")
-            .bind(user_id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
-
+/// Dispatches scoped kick commands, clears session rows, and logs the action.
+async fn execute_user_kick(
+    state: &AppState,
+    actor_user_id: Uuid,
+    audit_action: &str,
+    target_user_id: Uuid,
+    proxy_username: &str,
+    req: &KickUserRequest,
+) -> AppResult<usize> {
     let (requested_nodes, include_physical_children) =
-        resolve_kick_node_scope(&state, user_id, req.node_id).await?;
+        resolve_kick_node_scope(state, target_user_id, req.node_id).await?;
     let session_node_ids =
-        load_kick_session_node_ids(&state, &requested_nodes, include_physical_children).await?;
+        load_kick_session_node_ids(state, &requested_nodes, include_physical_children).await?;
 
     let target_ips: Vec<String> = match req.client_ip.as_deref().map(str::trim) {
         Some(raw) if !raw.is_empty() => vec![normalize_kick_client_ip(raw).ok_or_else(|| {
@@ -3141,27 +3140,74 @@ pub async fn kick_user_connections(
     };
 
     let dispatched_nodes = dispatch_scoped_user_kick(
-        &state,
-        &proxy_username,
+        state,
+        proxy_username,
         &requested_nodes,
         &target_ips,
         include_physical_children,
     )
     .await?;
 
-    clear_kicked_user_sessions(&state, user_id, &session_node_ids, &target_ips).await?;
+    clear_kicked_user_sessions(state, target_user_id, &session_node_ids, &target_ips).await?;
 
     record_audit_log(
-        &state,
-        admin.id,
-        "user.kick",
+        state,
+        actor_user_id,
+        audit_action,
         "user",
-        Some(&user_id.to_string()),
+        Some(&target_user_id.to_string()),
         json!({
             "requested_node_ids": requested_nodes,
             "dispatched_nodes": dispatched_nodes,
             "target_ips": target_ips
         }),
+    )
+    .await?;
+
+    Ok(dispatched_nodes)
+}
+
+/// `GET /api/v1/users/{id}/sessions` - lists active device IPs and connection counts per node.
+pub async fn list_user_sessions(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(user_id): Path<Uuid>,
+) -> AppResult<Json<Vec<UserSessionDto>>> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL)",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound("user not found".to_owned()));
+    }
+
+    Ok(Json(fetch_user_active_sessions(&state, user_id).await?))
+}
+
+/// `POST /api/v1/users/{id}/kick` - kicks user's live proxy connections across granted nodes (optionally filtered by node/IP).
+pub async fn kick_user_connections(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Path(user_id): Path<Uuid>,
+    body: axum::body::Bytes,
+) -> AppResult<Json<Value>> {
+    let req = parse_kick_request(&body)?;
+    let proxy_username: String =
+        sqlx::query_scalar("SELECT proxy_username FROM users WHERE id = $1 AND deleted_at IS NULL")
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
+
+    let dispatched_nodes = execute_user_kick(
+        &state,
+        admin.id,
+        "user.kick",
+        user_id,
+        &proxy_username,
+        &req,
     )
     .await?;
 
@@ -4292,10 +4338,20 @@ pub async fn list_audit_logs(
 pub struct PortalSummaryDto {
     /// Selected calendar month.
     pub stat_month: NaiveDate,
+    /// Account type (`"user"` or `"relay"`).
+    pub account_type: String,
     /// Whether proxy access is approved by admin.
     pub proxy_enabled: bool,
     /// Immutable proxy username.
     pub proxy_username: String,
+    /// Configured simultaneous online device IP limit (`None` = unlimited).
+    pub max_devices: Option<i32>,
+    /// Configured simultaneous active connection limit (`None` = unlimited).
+    pub max_connections: Option<i32>,
+    /// Current deduplicated active device IPs across online nodes.
+    pub active_devices: i64,
+    /// Current active proxy connections across online nodes.
+    pub active_connections: i64,
     /// Monthly uplink bytes for this user.
     pub uplink_bytes: i64,
     /// Monthly downlink bytes for this user.
@@ -4323,10 +4379,134 @@ pub struct PortalNodeUsageDto {
     pub location: String,
     /// Node status.
     pub status: String,
+    /// Optional parent physical node UUID when this is a logical relay node.
+    pub parent_node_id: Option<Uuid>,
+    /// Optional parent physical node name when this is a logical relay node.
+    pub parent_node_name: Option<String>,
     /// Monthly uplink bytes on this node.
     pub uplink_bytes: i64,
     /// Monthly downlink bytes on this node.
     pub downlink_bytes: i64,
+    /// Monthly peak uplink bytes/sec observed on this node.
+    pub peak_uplink_bps: i64,
+    /// Monthly peak downlink bytes/sec observed on this node.
+    pub peak_downlink_bps: i64,
+    /// Current active device IPs for this user on this node.
+    pub active_devices: i64,
+    /// Current active connections for this user on this node.
+    pub active_connections: i64,
+}
+
+/// Account limits and live session totals loaded for the user portal.
+#[derive(Debug, sqlx::FromRow)]
+struct PortalAccountSnapshot {
+    /// Account type (`"user"` or `"relay"`).
+    account_type: String,
+    /// Configured simultaneous online device IP limit.
+    max_devices: Option<i32>,
+    /// Configured simultaneous active connection limit.
+    max_connections: Option<i32>,
+    /// Current deduplicated active device IPs across online nodes.
+    active_devices: i64,
+    /// Current active proxy connections across online nodes.
+    active_connections: i64,
+}
+
+/// Formats a user's full `/sub/{token}` URL from `public_base_url`.
+fn format_subscription_url(public_base_url: &str, sub_token: &str) -> String {
+    format!("{}/sub/{sub_token}", public_base_url.trim_end_matches('/'))
+}
+
+/// Loads account type, configured limits, and global 90s active session totals for `user_id`.
+async fn load_portal_account_snapshot(
+    state: &AppState,
+    user_id: Uuid,
+) -> AppResult<PortalAccountSnapshot> {
+    sqlx::query_as::<_, PortalAccountSnapshot>(
+        r"
+        SELECT
+            u.account_type,
+            u.max_devices,
+            u.max_connections,
+            COALESCE(sess.active_devices, 0) AS active_devices,
+            COALESCE(sess.active_connections, 0) AS active_connections
+        FROM users u
+        LEFT JOIN (
+            SELECT
+                s.user_id,
+                COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices,
+                COALESCE(SUM(s.connection_count), 0)::bigint AS active_connections
+            FROM user_node_sessions s
+            JOIN nodes n ON n.id = s.node_id
+            WHERE s.user_id = $1
+              AND n.status = 'online'
+              AND s.connection_count > 0
+              AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+            GROUP BY s.user_id
+        ) sess ON sess.user_id = u.id
+        WHERE u.id = $1 AND u.deleted_at IS NULL
+        ",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("user not found".to_owned()))
+}
+
+/// Loads per-node monthly usage and live sessions across all nodes granted to `user_id`.
+async fn load_portal_node_usage(
+    state: &AppState,
+    user_id: Uuid,
+    stat_month: NaiveDate,
+) -> AppResult<Vec<PortalNodeUsageDto>> {
+    let rows = sqlx::query_as::<_, PortalNodeUsageDto>(
+        r"
+        SELECT
+            n.id AS node_id,
+            n.name AS node_name,
+            n.region,
+            n.location,
+            n.status,
+            n.parent_node_id,
+            pn.name AS parent_node_name,
+            COALESCE(unm.uplink_bytes, 0) AS uplink_bytes,
+            COALESCE(unm.downlink_bytes, 0) AS downlink_bytes,
+            COALESCE(unm.peak_uplink_bps, 0) AS peak_uplink_bps,
+            COALESCE(unm.peak_downlink_bps, 0) AS peak_downlink_bps,
+            COALESCE(ns.active_devices, 0) AS active_devices,
+            COALESCE(ns.active_connections, 0) AS active_connections
+        FROM nodes n
+        LEFT JOIN nodes pn ON pn.id = n.parent_node_id
+        LEFT JOIN user_node_monthly_traffic unm
+            ON unm.node_id = n.id AND unm.user_id = $1 AND unm.stat_month = $2
+        LEFT JOIN (
+            SELECT
+                s.node_id,
+                COUNT(DISTINCT NULLIF(s.client_ip, ''))::bigint AS active_devices,
+                COALESCE(SUM(s.connection_count), 0)::bigint AS active_connections
+            FROM user_node_sessions s
+            WHERE s.user_id = $1
+              AND s.connection_count > 0
+              AND s.last_seen_at >= NOW() - INTERVAL '90 seconds'
+            GROUP BY s.node_id
+        ) ns ON ns.node_id = n.id AND n.status = 'online'
+        WHERE n.id IN (
+            SELECT node_id FROM user_node_grants WHERE user_id = $1
+            UNION
+            SELECT ngm.node_id
+            FROM user_node_group_grants ungg
+            JOIN node_group_members ngm ON ngm.group_id = ungg.group_id
+            WHERE ungg.user_id = $1
+        )
+        ORDER BY n.name ASC
+        ",
+    )
+    .bind(user_id)
+    .bind(stat_month)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(rows)
 }
 
 /// `GET /api/v1/portal/summary`
@@ -4336,6 +4516,7 @@ pub async fn get_portal_summary(
     Query(query): Query<MonthQuery>,
 ) -> AppResult<Json<PortalSummaryDto>> {
     let stat_month = parse_stat_month(query.month.as_deref(), state.stats_tz)?;
+    let snapshot = load_portal_account_snapshot(&state, user.id).await?;
 
     let (uplink_bytes, downlink_bytes, peak_uplink_bps, peak_downlink_bps) =
         sqlx::query_as::<_, (i64, i64, i64, i64)>(
@@ -4355,45 +4536,19 @@ pub async fn get_portal_summary(
         .await?
         .unwrap_or((0, 0, 0, 0));
 
-    let node_usage = sqlx::query_as::<_, PortalNodeUsageDto>(
-        r"
-        SELECT
-            n.id AS node_id,
-            n.name AS node_name,
-            n.region,
-            n.location,
-            n.status,
-            COALESCE(unm.uplink_bytes, 0) AS uplink_bytes,
-            COALESCE(unm.downlink_bytes, 0) AS downlink_bytes
-        FROM nodes n
-        LEFT JOIN user_node_monthly_traffic unm
-            ON unm.node_id = n.id AND unm.user_id = $1 AND unm.stat_month = $2
-        WHERE n.id IN (
-            SELECT node_id FROM user_node_grants WHERE user_id = $1
-            UNION
-            SELECT ngm.node_id
-            FROM user_node_group_grants ungg
-            JOIN node_group_members ngm ON ngm.group_id = ungg.group_id
-            WHERE ungg.user_id = $1
-        )
-        ORDER BY n.name ASC
-        ",
-    )
-    .bind(user.id)
-    .bind(stat_month)
-    .fetch_all(&state.db)
-    .await?;
-
-    let subscription_url = format!(
-        "{}/sub/{}",
-        state.config.server.public_base_url.trim_end_matches('/'),
-        user.sub_token
-    );
+    let node_usage = load_portal_node_usage(&state, user.id, stat_month).await?;
+    let subscription_url =
+        format_subscription_url(&state.config.server.public_base_url, &user.sub_token);
 
     Ok(Json(PortalSummaryDto {
         stat_month,
+        account_type: snapshot.account_type,
         proxy_enabled: user.proxy_enabled,
         proxy_username: user.proxy_username,
+        max_devices: snapshot.max_devices,
+        max_connections: snapshot.max_connections,
+        active_devices: snapshot.active_devices,
+        active_connections: snapshot.active_connections,
         uplink_bytes,
         downlink_bytes,
         peak_uplink_bps,
@@ -4401,6 +4556,77 @@ pub async fn get_portal_summary(
         subscription_url,
         node_usage,
     }))
+}
+
+/// `GET /api/v1/portal/sessions` - lists the current user's live device IPs across granted nodes.
+pub async fn list_portal_sessions(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+) -> AppResult<Json<Vec<UserSessionDto>>> {
+    if !user.proxy_enabled {
+        return Ok(Json(Vec::new()));
+    }
+    Ok(Json(fetch_user_active_sessions(&state, user.id).await?))
+}
+
+/// `POST /api/v1/portal/sessions/kick` - lets the current user disconnect their own live sessions.
+pub async fn kick_portal_sessions(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    body: axum::body::Bytes,
+) -> AppResult<Json<Value>> {
+    if !user.proxy_enabled {
+        return Err(AppError::Forbidden(
+            "proxy access is not enabled for this account".to_owned(),
+        ));
+    }
+
+    let req = parse_kick_request(&body)?;
+    if let Some(target_node_id) = req.node_id {
+        let granted_nodes = list_user_granted_node_ids(&state, user.id).await?;
+        if !granted_nodes.contains(&target_node_id) {
+            return Err(AppError::Forbidden(
+                "user is not granted access to this node".to_owned(),
+            ));
+        }
+    }
+
+    let dispatched_nodes = execute_user_kick(
+        &state,
+        user.id,
+        "portal.session.kick",
+        user.id,
+        &user.proxy_username,
+        &req,
+    )
+    .await?;
+
+    Ok(Json(json!({ "dispatched_nodes": dispatched_nodes })))
+}
+
+/// `POST /api/v1/portal/reset-sub-token` - rotates the current user's subscription token.
+pub async fn reset_portal_sub_token(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+) -> AppResult<Json<Value>> {
+    let account_type: String =
+        sqlx::query_scalar("SELECT account_type FROM users WHERE id = $1 AND deleted_at IS NULL")
+            .bind(user.id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| AppError::NotFound("user not found".to_owned()))?;
+
+    if !user.proxy_enabled || account_type == "relay" {
+        return Err(AppError::Forbidden(
+            "subscription token reset is unavailable for this account".to_owned(),
+        ));
+    }
+
+    let new_token =
+        reset_user_sub_token_inner(&state, user.id, "portal.sub_token.reset", user.id).await?;
+    let subscription_url =
+        format_subscription_url(&state.config.server.public_base_url, &new_token);
+    Ok(Json(json!({ "subscription_url": subscription_url })))
 }
 
 /// `GET /api/v1/portal/subscriptions` - returns 4-protocol URIs for approved users.
@@ -4702,5 +4928,16 @@ mod tests {
             { "type": "vless", "tag": "bad", "server": "us.example.com", "server_port": 60000, "uuid": "not-a-uuid" }
         ]);
         assert!(validate_outbounds_json(bad_uuid).is_err());
+    }
+
+    #[test]
+    fn format_subscription_url_trims_trailing_slash_and_parses_kick_payload() {
+        assert_eq!(
+            format_subscription_url("https://proxy.example.com/", "tok_abc"),
+            "https://proxy.example.com/sub/tok_abc"
+        );
+        let empty = parse_kick_request(b"").ok();
+        assert!(empty.is_some_and(|r| r.node_id.is_none() && r.client_ip.is_none()));
+        assert!(parse_kick_request(b"not-json").is_err());
     }
 }

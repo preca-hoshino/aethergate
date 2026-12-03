@@ -306,24 +306,37 @@ export interface AuditLogRow {
   created_at: string
 }
 
+export interface PortalNodeUsage {
+  node_id: string
+  node_name: string
+  region: string
+  location: string
+  status: string
+  parent_node_id: string | null
+  parent_node_name: string | null
+  uplink_bytes: number
+  downlink_bytes: number
+  peak_uplink_bps: number
+  peak_downlink_bps: number
+  active_devices: number
+  active_connections: number
+}
+
 export interface PortalSummary {
   stat_month: string
+  account_type: 'user' | 'relay'
   proxy_enabled: boolean
   proxy_username: string
+  max_devices: number | null
+  max_connections: number | null
+  active_devices: number
+  active_connections: number
   uplink_bytes: number
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
   subscription_url: string
-  node_usage: Array<{
-    node_id: string
-    node_name: string
-    region: string
-    location: string
-    status: string
-    uplink_bytes: number
-    downlink_bytes: number
-  }>
+  node_usage: PortalNodeUsage[]
 }
 
 export interface PortalSubscriptionLink {

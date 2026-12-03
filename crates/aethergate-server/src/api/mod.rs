@@ -101,6 +101,12 @@ fn build_panel_api_router() -> Router<AppState> {
         )
         .route("/audit-logs", get(panel::list_audit_logs))
         .route("/portal/summary", get(panel::get_portal_summary))
+        .route("/portal/sessions", get(panel::list_portal_sessions))
+        .route("/portal/sessions/kick", post(panel::kick_portal_sessions))
+        .route(
+            "/portal/reset-sub-token",
+            post(panel::reset_portal_sub_token),
+        )
         .route(
             "/portal/subscriptions",
             get(panel::get_portal_subscriptions),
