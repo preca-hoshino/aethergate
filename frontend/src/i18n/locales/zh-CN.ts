@@ -764,9 +764,6 @@ export const zhCN: TranslationSchema = {
     nodes: {
       title: '节点用量 ({{count}})',
       searchPlaceholder: '搜索节点...',
-      filterAll: '全部',
-      filterOnline: '在线',
-      filterRelay: '中转',
       sortDefault: '默认',
       sortTraffic: '流量',
       sortActive: '活跃',
@@ -775,8 +772,6 @@ export const zhCN: TranslationSchema = {
       monthTraffic: '本月流量',
       share: '占比 {{pct}}%',
       idle: '空闲',
-      direct: '直连',
-      relayVia: '中转 → {{parent}}',
     },
     sessions: {
       title: '活跃会话',

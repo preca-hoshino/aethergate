@@ -13,17 +13,9 @@ import { PortalNodeCard } from '@/components/portal/portal-node-card'
 import { PortalSubscriptionHub } from '@/components/portal/portal-subscription-hub'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-type NodeFilter = 'all' | 'online' | 'relay'
 type NodeSort = 'default' | 'traffic' | 'active'
 
 function sortNodes(nodes: PortalNodeUsage[], sortBy: NodeSort): PortalNodeUsage[] {
@@ -57,7 +49,6 @@ export function PortalPage() {
   const month = currentStatMonth()
 
   const [nodeSearch, setNodeSearch] = useState('')
-  const [nodeFilter, setNodeFilter] = useState<NodeFilter>('all')
   const [nodeSort, setNodeSort] = useState<NodeSort>('default')
   const [sessionsOpen, setSessionsOpen] = useState(false)
   const [sessionsNodeFilter, setSessionsNodeFilter] = useState<{
@@ -110,18 +101,16 @@ export function PortalPage() {
   const filteredNodes = useMemo(() => {
     const nodes = summary?.node_usage ?? []
     const q = nodeSearch.trim().toLowerCase()
-    const filtered = nodes.filter((node) => {
-      if (nodeFilter === 'online' && node.status !== 'online') return false
-      if (nodeFilter === 'relay' && !node.parent_node_id) return false
-      if (!q) return true
-      return (
-        node.node_name.toLowerCase().includes(q) ||
-        node.region.toLowerCase().includes(q) ||
-        node.location.toLowerCase().includes(q)
-      )
-    })
+    const filtered = q
+      ? nodes.filter(
+          (node) =>
+            node.node_name.toLowerCase().includes(q) ||
+            node.region.toLowerCase().includes(q) ||
+            node.location.toLowerCase().includes(q),
+        )
+      : nodes
     return sortNodes(filtered, nodeSort)
-  }, [summary?.node_usage, nodeSearch, nodeFilter, nodeSort])
+  }, [summary?.node_usage, nodeSearch, nodeSort])
 
   const sessionEntries: LiveSessionEntry[] = useMemo(() => {
     const scoped = sessionsNodeFilter
@@ -245,39 +234,23 @@ export function PortalPage() {
             </div>
 
             <Tabs
-              value={nodeFilter}
-              onValueChange={(v) => {
-                setNodeFilter(v as NodeFilter)
-              }}
-            >
-              <TabsList className="h-8">
-                <TabsTrigger value="all" className="px-2.5 text-xs">
-                  {t('portal.nodes.filterAll')}
-                </TabsTrigger>
-                <TabsTrigger value="online" className="px-2.5 text-xs">
-                  {t('portal.nodes.filterOnline')}
-                </TabsTrigger>
-                <TabsTrigger value="relay" className="px-2.5 text-xs">
-                  {t('portal.nodes.filterRelay')}
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-
-            <Select
               value={nodeSort}
               onValueChange={(v) => {
                 setNodeSort(v as NodeSort)
               }}
             >
-              <SelectTrigger className="h-8 w-24 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="default">{t('portal.nodes.sortDefault')}</SelectItem>
-                <SelectItem value="traffic">{t('portal.nodes.sortTraffic')}</SelectItem>
-                <SelectItem value="active">{t('portal.nodes.sortActive')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <TabsList className="h-8">
+                <TabsTrigger value="default" className="px-2.5 text-xs">
+                  {t('portal.nodes.sortDefault')}
+                </TabsTrigger>
+                <TabsTrigger value="traffic" className="px-2.5 text-xs">
+                  {t('portal.nodes.sortTraffic')}
+                </TabsTrigger>
+                <TabsTrigger value="active" className="px-2.5 text-xs">
+                  {t('portal.nodes.sortActive')}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
           </div>
         </div>
 

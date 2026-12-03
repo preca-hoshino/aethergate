@@ -167,22 +167,24 @@ export function EntitySelectorList({
                       </div>
                     </>
                   ) : (
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-xs">
-                        {item.status && <StatusDot status={item.status} />}
-                        {item.flag && (
-                          <span className="font-flag text-sm leading-none" aria-hidden="true">
-                            {item.flag}
-                          </span>
-                        )}
-                        <span className="truncate font-medium">{item.label}</span>
+                    <>
+                      {item.flag && (
+                        <span className="font-flag shrink-0 text-xl leading-none" aria-hidden="true">
+                          {item.flag}
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm leading-none font-medium">{item.label}</span>
+                          {item.status && <StatusDot status={item.status} />}
+                        </div>
                         {item.badge && (
-                          <Badge variant="outline" className="h-4 max-w-28 truncate px-1 text-[10px] leading-none">
+                          <div className="text-muted-foreground mt-1 truncate text-xs">
                             {item.badge}
-                          </Badge>
+                          </div>
                         )}
                       </div>
-                    </div>
+                    </>
                   )}
                 </button>
 

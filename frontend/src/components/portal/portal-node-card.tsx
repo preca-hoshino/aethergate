@@ -73,11 +73,12 @@ export function PortalNodeCard({ node, totalUserTraffic, onOpenSessions }: Porta
             ) : (
               <Server className="size-3.5 shrink-0" />
             )}
-            <span className="truncate">
-              {node.parent_node_name
-                ? t('portal.nodes.relayVia', { parent: node.parent_node_name })
-                : t('portal.nodes.direct')}
+            <span className="text-foreground font-medium">
+              {isLogical ? t('nodes.types.logical') : t('nodes.types.physical')}
             </span>
+            {node.parent_node_name && (
+              <span className="truncate text-[11px]">→ {node.parent_node_name}</span>
+            )}
           </div>
           {node.peak_downlink_bps > 0 && (
             <span className="text-muted-foreground shrink-0 font-mono text-[11px] tabular-nums">

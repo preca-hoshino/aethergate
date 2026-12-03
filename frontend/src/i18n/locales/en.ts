@@ -762,9 +762,6 @@ export const en = {
     nodes: {
       title: 'Node Usage ({{count}})',
       searchPlaceholder: 'Filter nodes...',
-      filterAll: 'All',
-      filterOnline: 'Online',
-      filterRelay: 'Relay',
       sortDefault: 'Default',
       sortTraffic: 'Traffic',
       sortActive: 'Active',
@@ -773,8 +770,6 @@ export const en = {
       monthTraffic: 'Traffic',
       share: '{{pct}}%',
       idle: 'Idle',
-      direct: 'Direct',
-      relayVia: 'Relay → {{parent}}',
     },
     sessions: {
       title: 'Active Sessions',
