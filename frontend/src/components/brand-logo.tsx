@@ -27,32 +27,3 @@ export function BrandLogo({ className, title }: BrandLogoProps) {
     </svg>
   )
 }
-
-export interface BrandBadgeProps {
-  size?: 'sm' | 'md' | 'lg'
-  className?: string
-  title?: string
-}
-
-const BADGE_SIZE_CLASSES: Record<NonNullable<BrandBadgeProps['size']>, string> = {
-  sm: 'size-8 rounded-lg p-1',
-  md: 'size-10 rounded-xl p-1.5',
-  lg: 'size-11 rounded-xl p-1.5',
-}
-
-/**
- * Obsidian-backed squircle product badge presenting the shattered star-ring emblem cleanly in both light and dark themes.
- */
-export function BrandBadge({ size = 'sm', className, title }: BrandBadgeProps) {
-  return (
-    <div
-      className={cn(
-        'flex aspect-square shrink-0 items-center justify-center bg-[#090b10] text-white ring-1 ring-inset ring-black/10 dark:ring-white/15',
-        BADGE_SIZE_CLASSES[size],
-        className,
-      )}
-    >
-      <BrandLogo className="size-full" title={title} />
-    </div>
-  )
-}

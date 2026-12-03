@@ -13,7 +13,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '@/stores/use-app-store'
 import type { AuthUser } from '@/types/api'
-import { BrandBadge } from '@/components/brand-logo'
+import { BrandLogo } from '@/components/brand-logo'
 import {
   Sidebar,
   SidebarContent,
@@ -63,7 +63,9 @@ export function AppSidebar({ user }: AppSidebarProps) {
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
               <Link to={isAdmin ? '/' : '/portal'}>
-                <BrandBadge size="sm" />
+                <div className="flex aspect-square size-8 shrink-0 items-center justify-center">
+                  <BrandLogo className="text-sidebar-foreground size-7" />
+                </div>
                 <div className="grid flex-1 text-start text-sm leading-tight">
                   <span className="truncate font-semibold">{t('brand.name')}</span>
                   <span className="text-muted-foreground truncate text-xs">{t('brand.subtitle')}</span>
