@@ -1,87 +1,99 @@
 <div align="center">
   <img src="frontend/public/logo.svg" alt="Æthergate Logo" width="88" height="88" />
   <h1>Æthergate</h1>
-  <p>集中式 <code>sing-box</code> 多节点代理控制平面与守护系统</p>
+  <p>Centralized <code>sing-box</code> multi-node proxy control plane and agent supervisor</p>
   <p>
     <img src="https://img.shields.io/badge/Rust-18181B?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React_19-18181B?style=flat-square&logo=react&logoColor=61DAFB" alt="React 19" />
     <img src="https://img.shields.io/badge/PostgreSQL-18181B?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL" />
     <img src="https://img.shields.io/badge/sing--box-1.14+-18181B?style=flat-square" alt="sing-box" />
   </p>
+  <p>
+    <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+  </p>
+  <p>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/epigraph-en-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="docs/assets/epigraph-en-light.svg" />
+      <img src="docs/assets/epigraph-en-light.svg" alt="I know for certain it is in our nature to harbor hope for the future. We serve as anchors for one another in this hollow sea of stars. — Priestess" width="720" />
+    </picture>
+    <br />
+    <sub>“I know for certain it is in our nature to harbor hope for the future. We serve as anchors for one another in this hollow sea of stars.” — Priestess</sub>
+  </p>
 </div>
 
 ---
 
-## 核心特性
+## Features
 
-* **多协议统一编排**：单节点同时承载 **VLESS + REALITY**、**Hysteria 2**、**TUIC v5** 与 **AnyTLS**，支持中转出站与独立入站控制。
-* **零信任身份准入**：原生对接 OIDC（Logto 等），支持自助注册与管理员审批，按节点或节点组精细分配代理权限。
-* **实时流量与会话管控**：按自然月统计用户、节点与交叉维度流量及瞬时带宽，支持在线会话观测、断网本地缓冲与即时踢人。
-* **开箱即用订阅与分流**：原生支持 Clash / Mihomo、sing-box 与通用 URI 订阅，内置可视化分流规则编排与配置预览。
-* **极低占用与轻量交付**：Rust 全静态构建，控制面容器常驻约 **5–9 MiB**，节点 Docker 整容器（含 `sing-box`）约 **36–73 MiB**（其中守护进程仅 **6–8 MiB**）；单文件内嵌前端与迁移脚本，提供 `amd64 / arm64` 双架构 `scratch` 镜像。
+* **Unified Multi-Protocol Orchestration**: Serve **VLESS + REALITY**, **Hysteria 2**, **TUIC v5**, and **AnyTLS** concurrently on a single node, with relay outbound chaining and per-inbound controls.
+* **Zero-Trust Identity & Access**: Native OIDC integration (e.g., Logto) supporting self-service sign-up, administrator approval, and fine-grained proxy permissions by node or node group.
+* **Real-Time Traffic & Session Control**: Monthly traffic accounting across users, nodes, and user-node cross dimensions alongside live bandwidth monitoring, active session inspection, offline WAL buffering, and instant session kick.
+* **Ready-to-Use Subscriptions & Routing**: Built-in Clash / Mihomo, `sing-box`, and generic URI subscription generation, paired with a visual routing-rule builder and live config preview.
+* **Minimal Footprint & Lightweight Delivery**: Fully static Rust binaries — the control plane container runs at **~5–9 MiB** RSS, and the full agent Docker container (including `sing-box`) is **~36–73 MiB** (with the supervisor daemon taking only **6–8 MiB**). Ships as a single binary with embedded frontend assets and SQLx migrations, plus multi-arch `amd64 / arm64` `scratch` images.
 
-## 系统架构
+## Architecture
 
 ```mermaid
 flowchart LR
     IdP["OIDC IdP (Logto)"] <-->|PKCE| Server["aethergate-server<br/>(Axum + React SPA)"]
-    User["管理员 / 用户"] <-->|HTTPS / WS / /sub| Server
+    User["Admin / User"] <-->|HTTPS / WS / /sub| Server
     Server <--> DB[("PostgreSQL")]
     Agent["aethergate-agent<br/>(Supervisor + WAL)"] <-->|"/api/open/v1/* (HMAC + SSE)"| Server
     Agent <-->|"v2ray_api / clash_api"| SingBox["sing-box"]
 ```
 
-## 仓库结构
+## Repository Structure
 
 ```text
 ├── Cargo.toml                     # Rust Workspace
-├── config.server.example.toml     # 服务端参考配置
-├── config.agent.example.toml      # 节点参考配置
+├── config.server.example.toml     # Example server configuration
+├── config.agent.example.toml      # Example node agent configuration
 ├── crates/
-│   ├── aethergate-protocol/       # 共享协议模型、配置编译与 HMAC 签名
-│   ├── aethergate-server/         # 控制面服务、SQLx 迁移与内嵌前端
-│   └── aethergate-agent/          # 节点守护、gRPC 采样与 WAL
+│   ├── aethergate-protocol/       # Shared protocol models, config compiler & HMAC auth
+│   ├── aethergate-server/         # Control plane service, SQLx migrations & embedded UI
+│   └── aethergate-agent/          # Node supervisor, gRPC sampling & WAL
 ├── frontend/                      # React 19 + Vite + shadcn/ui
-├── deploy/                        # server / agent Dockerfile 与 Compose
-└── scripts/                       # check.ps1 与容器验收脚本
+├── deploy/                        # Server & agent Dockerfiles and Compose manifests
+└── scripts/                       # check.ps1 and container verification scripts
 ```
 
-## 快速部署
+## Quick Deployment
 
-### 控制平面 (`aethergate-server`)
+### Control Plane (`aethergate-server`)
 
 ```bash
 mkdir -p config
 cp config.server.example.toml config/config.server.toml
-# 编辑数据库连接、public_base_url、master_key_hex 与 [oidc]
+# Edit database connection, public_base_url, master_key_hex, and [oidc]
 
 docker compose -f deploy/server/compose.yaml pull aethergate-server
 docker compose -f deploy/server/compose.yaml up -d
 ```
 
-支持环境变量覆盖：`AETHERGATE_DATABASE_URL`、`AETHERGATE_MASTER_KEY_HEX`、`AETHERGATE_PUBLIC_BASE_URL`、`AETHERGATE_LISTEN_ADDR`、`AETHERGATE_STATS_TIMEZONE`、`AETHERGATE_OIDC_ENABLED`、`AETHERGATE_OIDC_ISSUER`、`AETHERGATE_OIDC_CLIENT_ID`、`AETHERGATE_OIDC_CLIENT_SECRET`。
+Supported environment variable overrides: `AETHERGATE_DATABASE_URL`, `AETHERGATE_MASTER_KEY_HEX`, `AETHERGATE_PUBLIC_BASE_URL`, `AETHERGATE_LISTEN_ADDR`, `AETHERGATE_STATS_TIMEZONE`, `AETHERGATE_OIDC_ENABLED`, `AETHERGATE_OIDC_ISSUER`, `AETHERGATE_OIDC_CLIENT_ID`, `AETHERGATE_OIDC_CLIENT_SECRET`.
 
-### 节点守护 (`aethergate-agent`)
+### Node Agent (`aethergate-agent`)
 
 ```bash
 cp config.agent.example.toml config.agent.toml
-# 填入面板生成的 node_id、hmac_secret 与 server_url
+# Fill in node_id, hmac_secret, and server_url generated in the control panel
 
 docker compose -f deploy/agent/compose.yaml pull aethergate-agent
 docker compose -f deploy/agent/compose.yaml up -d
 ```
 
-## 开发与验证
+## Development & Verification
 
 ```bash
-# 前端开发（代理 /api、/sub、/healthz -> 127.0.0.1:8080）
+# Frontend dev server (proxies /api, /sub, /healthz -> 127.0.0.1:8080)
 cd frontend && npm ci && npm run dev
 
-# 启动服务端（需先完成一次 frontend build）
+# Start control plane server (requires an initial frontend build)
 cargo run --bin aethergate-server -- --config config.server.toml
 ```
 
-全量门禁：
+Full verification suite:
 
 ```powershell
 pwsh -NoProfile -File scripts/check.ps1   # Windows
@@ -91,6 +103,6 @@ pwsh -NoProfile -File scripts/check.ps1   # Windows
 just check                                 # Linux / macOS
 ```
 
-## 许可证
+## License
 
-本项目基于 [AGPL-3.0](LICENSE) 许可证发布。
+Released under the [AGPL-3.0](LICENSE) license.
