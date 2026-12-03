@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, GitBranch, Search } from 'lucide-react'
+import { Clock, GitBranch, Laptop, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
 import { currentStatMonth } from '@/lib/formatters'
-import type { PortalNodeUsage, PortalSummary, UserSessionRow } from '@/types/api'
-import { NodeSummaryCell } from '@/components/entity-summary-cell'
+import type { AuthUser, PortalNodeUsage, PortalSummary, UserSessionRow } from '@/types/api'
+import { NodeSummaryCell, UserSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, type LiveSessionEntry } from '@/components/live-sessions-dialog'
 import { PortalKpiGrid } from '@/components/portal/portal-kpi-grid'
 import { PortalNodeCard } from '@/components/portal/portal-node-card'
@@ -53,6 +53,7 @@ function sortNodes(nodes: PortalNodeUsage[], sortBy: NodeSort): PortalNodeUsage[
 export function PortalPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const authUser = queryClient.getQueryData<AuthUser>(['auth-me'])
   const month = currentStatMonth()
 
   const [nodeSearch, setNodeSearch] = useState('')
@@ -195,6 +196,10 @@ export function PortalPage() {
     )
   }
 
+  const activeNodeContext = sessionsNodeFilter
+    ? (summary.node_usage.find((n) => n.node_id === sessionsNodeFilter.nodeId) ?? null)
+    : null
+
   const totalUserTraffic = summary.uplink_bytes + summary.downlink_bytes
 
   return (
@@ -305,11 +310,33 @@ export function PortalPage() {
         open={sessionsOpen}
         onOpenChange={setSessionsOpen}
         title={
-          sessionsNodeFilter
-            ? t('portal.sessions.nodeTitle', { name: sessionsNodeFilter.nodeName })
-            : t('portal.sessions.title')
+          <>
+            <Laptop className="size-4 shrink-0" />
+            <span className="truncate">
+              {sessionsNodeFilter
+                ? t('portal.sessions.nodeTitle', { name: sessionsNodeFilter.nodeName })
+                : t('portal.sessions.title')}
+            </span>
+          </>
         }
         description={t('portal.sessions.desc')}
+        contextSection={
+          activeNodeContext ? (
+            <NodeSummaryCell
+              region={activeNodeContext.region}
+              location={activeNodeContext.location}
+              name={activeNodeContext.node_name}
+              className="bg-muted/30 rounded-md border px-3 py-2"
+            />
+          ) : authUser ? (
+            <UserSummaryCell
+              displayName={authUser.display_name}
+              email={authUser.email}
+              avatarUrl={authUser.avatar_url}
+              className="bg-muted/30 rounded-md border px-3 py-2"
+            />
+          ) : undefined
+        }
         isLoading={sessionsLoading}
         loadingLabel={t('portal.loading')}
         emptyLabel={t('portal.sessions.empty')}

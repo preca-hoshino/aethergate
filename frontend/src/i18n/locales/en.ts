@@ -729,7 +729,7 @@ export const en = {
     refresh: 'Refresh',
     kpi: {
       monthlyTotal: 'Monthly Traffic',
-      trendLink: 'Trends',
+      details: 'Details',
       onlineDevices: 'Devices',
       activeConnections: 'Connections',
       availableNodes: 'Nodes',

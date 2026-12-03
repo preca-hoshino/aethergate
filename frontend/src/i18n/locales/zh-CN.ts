@@ -731,7 +731,7 @@ export const zhCN: TranslationSchema = {
     refresh: '刷新',
     kpi: {
       monthlyTotal: '本月流量',
-      trendLink: '趋势',
+      details: '详情',
       onlineDevices: '在线设备',
       activeConnections: '活跃连接',
       availableNodes: '可用节点',

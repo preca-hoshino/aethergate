@@ -1,9 +1,10 @@
 import { Link } from '@tanstack/react-router'
-import { Activity, ArrowDown, ArrowDownToLine, ArrowRight, ArrowUp, Laptop, Server } from 'lucide-react'
+import { Activity, ArrowDown, ArrowDownToLine, ArrowUp, Laptop, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import type { PortalSummary } from '@/types/api'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
 export interface PortalKpiGridProps {
@@ -72,15 +73,15 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
 
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between pb-2">
+      <Card className="flex flex-col justify-between gap-2">
+        <CardHeader className="flex flex-row items-center justify-between pb-0">
           <CardTitle className="text-sm font-medium">{t('portal.kpi.monthlyTotal')}</CardTitle>
           <ArrowDownToLine className="text-muted-foreground size-4" />
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-1 flex-col justify-between gap-3">
           <div className="text-2xl font-bold tabular-nums">{formatBytes(totalTraffic)}</div>
-          <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2 text-xs tabular-nums">
-            <span className="inline-flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground inline-flex items-center gap-2 text-xs tabular-nums">
               <span className="inline-flex items-center gap-0.5">
                 <ArrowUp className="size-3 text-emerald-600 dark:text-emerald-400" />
                 {formatBytes(summary.uplink_bytes)}
@@ -90,28 +91,20 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
                 {formatBytes(summary.downlink_bytes)}
               </span>
             </span>
-            <Link
-              to="/data-board"
-              className="text-muted-foreground hover:text-foreground inline-flex shrink-0 items-center gap-0.5 transition-colors"
-            >
-              <span>{t('portal.kpi.trendLink')}</span>
-              <ArrowRight className="size-3" />
-            </Link>
+            <Button asChild variant="outline" size="sm" className="h-7 shrink-0 px-2.5 text-xs">
+              <Link to="/data-board">{t('portal.kpi.details')}</Link>
+            </Button>
           </div>
         </CardContent>
       </Card>
 
-      <Card className="hover:border-primary/40 transition-colors">
-        <button
-          type="button"
-          onClick={onOpenSessions}
-          className="flex h-full w-full cursor-pointer flex-col justify-between text-left"
-        >
-          <CardHeader className="flex w-full flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">{t('portal.kpi.onlineDevices')}</CardTitle>
-            <Laptop className="text-muted-foreground size-4" />
-          </CardHeader>
-          <CardContent className="w-full space-y-1.5">
+      <Card className="flex flex-col justify-between gap-2">
+        <CardHeader className="flex flex-row items-center justify-between pb-0">
+          <CardTitle className="text-sm font-medium">{t('portal.kpi.onlineDevices')}</CardTitle>
+          <Laptop className="text-muted-foreground size-4" />
+        </CardHeader>
+        <CardContent className="flex flex-1 flex-col justify-between gap-3">
+          <div className="space-y-2">
             <div className={cn('text-2xl font-bold tabular-nums', VALUE_TONE[deviceState])}>
               {summary.active_devices} / {summary.max_devices ?? '∞'}
             </div>
@@ -123,22 +116,29 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
                 />
               </div>
             )}
-            <div className={cn('text-xs', STATUS_TONE[deviceState])}>{limitLabel(deviceState)}</div>
-          </CardContent>
-        </button>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className={cn('text-xs', STATUS_TONE[deviceState])}>{limitLabel(deviceState)}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 shrink-0 px-2.5 text-xs"
+              onClick={onOpenSessions}
+            >
+              {t('portal.kpi.details')}
+            </Button>
+          </div>
+        </CardContent>
       </Card>
 
-      <Card className="hover:border-primary/40 transition-colors">
-        <button
-          type="button"
-          onClick={onOpenSessions}
-          className="flex h-full w-full cursor-pointer flex-col justify-between text-left"
-        >
-          <CardHeader className="flex w-full flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">{t('portal.kpi.activeConnections')}</CardTitle>
-            <Activity className="text-muted-foreground size-4" />
-          </CardHeader>
-          <CardContent className="w-full space-y-1.5">
+      <Card className="flex flex-col justify-between gap-2">
+        <CardHeader className="flex flex-row items-center justify-between pb-0">
+          <CardTitle className="text-sm font-medium">{t('portal.kpi.activeConnections')}</CardTitle>
+          <Activity className="text-muted-foreground size-4" />
+        </CardHeader>
+        <CardContent className="flex flex-1 flex-col justify-between gap-3">
+          <div className="space-y-2">
             <div className={cn('text-2xl font-bold tabular-nums', VALUE_TONE[connState])}>
               {summary.active_connections} / {summary.max_connections ?? '∞'}
             </div>
@@ -150,23 +150,34 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
                 />
               </div>
             )}
-            <div className={cn('text-xs tabular-nums', STATUS_TONE[connState])}>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className={cn('text-xs tabular-nums', STATUS_TONE[connState])}>
               {summary.max_connections !== null ? `${connPct}% · ${limitLabel(connState)}` : limitLabel(connState)}
-            </div>
-          </CardContent>
-        </button>
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 shrink-0 px-2.5 text-xs"
+              onClick={onOpenSessions}
+            >
+              {t('portal.kpi.details')}
+            </Button>
+          </div>
+        </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between pb-2">
+      <Card className="flex flex-col justify-between gap-2">
+        <CardHeader className="flex flex-row items-center justify-between pb-0">
           <CardTitle className="text-sm font-medium">{t('portal.kpi.availableNodes')}</CardTitle>
           <Server className="text-muted-foreground size-4" />
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-1 flex-col justify-between gap-3">
           <div className="text-2xl font-bold tabular-nums">
             {onlineNodes} / {totalNodes}
           </div>
-          <p className="text-muted-foreground mt-1.5 font-mono text-xs tabular-nums">
+          <p className="text-muted-foreground font-mono text-xs tabular-nums">
             {t('portal.kpi.peakRate', { down: formatBytesPerSecAsBps(summary.peak_downlink_bps) })}
           </p>
         </CardContent>
