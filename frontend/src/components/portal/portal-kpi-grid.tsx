@@ -1,5 +1,14 @@
 import { Link } from '@tanstack/react-router'
-import { Activity, ArrowDown, ArrowDownToLine, ArrowUp, Laptop, Server } from 'lucide-react'
+import {
+  Activity,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpRight,
+  Laptop,
+  Server,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
@@ -95,9 +104,12 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
               asChild
               variant="ghost"
               size="sm"
-              className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2.5 text-xs"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 px-2.5 text-xs"
             >
-              <Link to="/data-board">{t('portal.kpi.details')}</Link>
+              <Link to="/data-board">
+                <span>{t('portal.kpi.details')}</span>
+                <ArrowRight className="size-3.5" />
+              </Link>
             </Button>
           </div>
         </CardContent>
@@ -128,10 +140,11 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
               type="button"
               variant="ghost"
               size="sm"
-              className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2.5 text-xs"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 px-2.5 text-xs"
               onClick={onOpenSessions}
             >
-              {t('portal.kpi.details')}
+              <span>{t('portal.kpi.details')}</span>
+              <ArrowUpRight className="size-3.5" />
             </Button>
           </div>
         </CardContent>
@@ -164,10 +177,11 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
               type="button"
               variant="ghost"
               size="sm"
-              className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2.5 text-xs"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 px-2.5 text-xs"
               onClick={onOpenSessions}
             >
-              {t('portal.kpi.details')}
+              <span>{t('portal.kpi.details')}</span>
+              <ArrowUpRight className="size-3.5" />
             </Button>
           </div>
         </CardContent>
