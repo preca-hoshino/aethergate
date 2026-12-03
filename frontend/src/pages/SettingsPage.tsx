@@ -14,6 +14,7 @@ import {
   type ThemeMode,
 } from '@/stores/use-app-store'
 import type { AboutInfo, AuthProvidersResponse } from '@/types/api'
+import { BrandBadge } from '@/components/brand-logo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -341,9 +342,12 @@ export function SettingsPage() {
 
           {section === 'about' && (
             <Card className="max-w-2xl">
-              <CardHeader>
-                <CardTitle>{t('settings.about.title')}</CardTitle>
-                <CardDescription>{t('settings.about.desc')}</CardDescription>
+              <CardHeader className="flex flex-row items-center gap-3.5">
+                <BrandBadge size="md" />
+                <div className="space-y-1.5">
+                  <CardTitle>{t('settings.about.title')}</CardTitle>
+                  <CardDescription>{t('settings.about.desc')}</CardDescription>
+                </div>
               </CardHeader>
               <CardContent className="space-y-3 text-sm">
                 <div className="flex items-center justify-between">

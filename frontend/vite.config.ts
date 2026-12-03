@@ -63,7 +63,7 @@ function precompressDist(dir: string): void {
       precompressDist(full);
       continue;
     }
-    if (!/\.(html|js|css|svg|json|txt)$/i.test(entry.name)) continue;
+    if (!/\.(html|js|css|svg|json|txt|webmanifest|ico)$/i.test(entry.name)) continue;
     const raw = readFileSync(full);
     if (raw.length < 256) continue;
     const br = brotliCompressSync(raw, {
@@ -80,6 +80,27 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    {
+      name: "brand-icon-url-aliases-dev",
+      apply: "serve",
+      configureServer(server) {
+        const aliases: Record<string, string> = {
+          "/icon.png": "/icon-512.png",
+          "/icon.svg": "/favicon.svg",
+          "/brand/icon.png": "/icon-512.png",
+          "/brand/icon.svg": "/favicon.svg",
+          "/brand/logo.png": "/logo.png",
+          "/brand/logo.svg": "/logo.svg",
+        };
+        server.middlewares.use((req, _res, next) => {
+          const rawUrl = req.url?.split("?")[0];
+          if (rawUrl && aliases[rawUrl]) {
+            req.url = aliases[rawUrl];
+          }
+          next();
+        });
+      },
+    },
     {
       name: "embedded-notices-and-precompress",
       apply: "build",

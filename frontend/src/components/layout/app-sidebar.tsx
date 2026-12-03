@@ -8,12 +8,12 @@ import {
   Route,
   Server,
   Settings,
-  Shield,
   Users,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '@/stores/use-app-store'
 import type { AuthUser } from '@/types/api'
+import { BrandBadge } from '@/components/brand-logo'
 import {
   Sidebar,
   SidebarContent,
@@ -63,9 +63,7 @@ export function AppSidebar({ user }: AppSidebarProps) {
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
               <Link to={isAdmin ? '/' : '/portal'}>
-                <div className="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                  <Shield className="size-4" />
-                </div>
+                <BrandBadge size="sm" />
                 <div className="grid flex-1 text-start text-sm leading-tight">
                   <span className="truncate font-semibold">{t('brand.name')}</span>
                   <span className="text-muted-foreground truncate text-xs">{t('brand.subtitle')}</span>

@@ -207,6 +207,8 @@ export interface AboutInfo {
   commit_full: string
   license: string
   repository_url: string
+  icon_url: string
+  icon_svg_url: string
 }
 
 export interface NodeMonthlyTraffic {

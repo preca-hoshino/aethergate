@@ -815,6 +815,9 @@ const SUBSCRIPTION_USERINFO_HEADER: HeaderName = HeaderName::from_static("subscr
 const PROFILE_UPDATE_INTERVAL_HEADER: HeaderName =
     HeaderName::from_static("profile-update-interval");
 
+/// HTTP response header linking Clash/Mihomo clients to the web portal and its favicon.
+const PROFILE_WEB_PAGE_URL_HEADER: HeaderName = HeaderName::from_static("profile-web-page-url");
+
 /// Default monthly virtual traffic quota (1 TiB = 1,099,511,627,776 bytes).
 const DEFAULT_VIRTUAL_TOTAL_BYTES: i64 = 1024 * 1024 * 1024 * 1024;
 
@@ -911,6 +914,15 @@ pub async fn get_subscription(
         PROFILE_UPDATE_INTERVAL_HEADER,
         HeaderValue::from_static("24"),
     );
+    let portal_url = format!(
+        "{}/portal",
+        state.config.server.public_base_url.trim_end_matches('/')
+    );
+    if let Ok(header_value) = HeaderValue::from_str(&portal_url) {
+        response
+            .headers_mut()
+            .insert(PROFILE_WEB_PAGE_URL_HEADER, header_value);
+    }
 
     Ok(response)
 }

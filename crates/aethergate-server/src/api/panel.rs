@@ -4835,7 +4835,7 @@ pub async fn preview_mihomo_rules(
     Ok(Json(preview))
 }
 
-/// Control-plane build, version, license, and repository metadata.
+/// Control-plane build, version, license, repository, and public icon metadata.
 #[derive(Debug, Serialize)]
 pub struct AboutInfoDto {
     /// Semantic package version.
@@ -4848,16 +4848,33 @@ pub struct AboutInfoDto {
     pub license: &'static str,
     /// Upstream GitHub repository URL.
     pub repository_url: &'static str,
+    /// Publicly fetchable PNG product icon URL (`{public_base_url}/icon.png`).
+    pub icon_url: String,
+    /// Publicly fetchable SVG product icon URL (`{public_base_url}/icon.svg`).
+    pub icon_svg_url: String,
+}
+
+/// Formats a publicly reachable brand icon URL from `public_base_url`.
+fn format_public_icon_url(public_base_url: &str, filename: &str) -> String {
+    format!(
+        "{}/{}",
+        public_base_url.trim_end_matches('/'),
+        filename.trim_start_matches('/')
+    )
 }
 
 /// `GET /api/v1/system/about`
-pub async fn get_system_about(AuthenticatedUser(_user): AuthenticatedUser) -> Json<AboutInfoDto> {
+pub async fn get_system_about(
+    State(state): State<AppState>,
+    AuthenticatedUser(_user): AuthenticatedUser,
+) -> Json<AboutInfoDto> {
     let commit_full = env!("AETHERGATE_BUILD_COMMIT").to_owned();
     let commit = if commit_full == "unknown" {
         "unknown".to_owned()
     } else {
         commit_full.chars().take(7).collect()
     };
+    let base_url = &state.config.server.public_base_url;
 
     Json(AboutInfoDto {
         version: env!("CARGO_PKG_VERSION"),
@@ -4865,6 +4882,8 @@ pub async fn get_system_about(AuthenticatedUser(_user): AuthenticatedUser) -> Js
         commit_full,
         license: env!("CARGO_PKG_LICENSE"),
         repository_url: env!("CARGO_PKG_REPOSITORY"),
+        icon_url: format_public_icon_url(base_url, "icon.png"),
+        icon_svg_url: format_public_icon_url(base_url, "icon.svg"),
     })
 }
 
@@ -4935,6 +4954,14 @@ mod tests {
         assert_eq!(
             format_subscription_url("https://proxy.example.com/", "tok_abc"),
             "https://proxy.example.com/sub/tok_abc"
+        );
+        assert_eq!(
+            format_public_icon_url("https://proxy.example.com/", "icon.png"),
+            "https://proxy.example.com/icon.png"
+        );
+        assert_eq!(
+            format_public_icon_url("https://proxy.example.com", "/icon.svg"),
+            "https://proxy.example.com/icon.svg"
         );
         let empty = parse_kick_request(b"").ok();
         assert!(empty.is_some_and(|r| r.node_id.is_none() && r.client_ip.is_none()));

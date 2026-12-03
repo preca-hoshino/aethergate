@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, Lock, Shield, Sparkles } from 'lucide-react'
+import { ArrowRight, Lock, Sparkles } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api-client'
 import type { AuthProvidersResponse } from '@/types/api'
+import { BrandBadge } from '@/components/brand-logo'
 import { LanguageSwitch } from '@/components/language-switch'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Badge } from '@/components/ui/badge'
@@ -30,9 +31,7 @@ export function SignInPage() {
       <div className="bg-muted relative hidden h-full flex-col justify-between p-10 text-white lg:flex dark:border-r">
         <div className="absolute inset-0 bg-zinc-950" />
         <div className="relative z-20 flex items-center gap-2.5 text-lg font-semibold">
-          <div className="bg-primary text-primary-foreground flex size-8 items-center justify-center rounded-lg">
-            <Shield className="size-4" />
-          </div>
+          <BrandBadge size="sm" className="ring-white/20" />
           <span>{t('auth.brandTitle')}</span>
         </div>
 
@@ -57,9 +56,7 @@ export function SignInPage() {
 
         <Card className="w-full max-w-md border-0 shadow-none sm:border sm:shadow-sm">
           <CardHeader className="space-y-2 text-center">
-            <div className="bg-primary/10 text-primary mx-auto flex size-11 items-center justify-center rounded-xl lg:hidden">
-              <Shield className="size-5" />
-            </div>
+            <BrandBadge size="lg" className="mx-auto shadow-sm lg:hidden" />
             <CardTitle className="text-2xl font-semibold tracking-tight">{t('auth.signInTitle')}</CardTitle>
             <CardDescription>{t('auth.signInDescription')}</CardDescription>
           </CardHeader>
