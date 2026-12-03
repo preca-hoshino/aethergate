@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { BrandLogo } from '@/components/brand-logo'
+import { GithubLink } from '@/components/github-link'
 import { LanguageSwitch } from '@/components/language-switch'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
@@ -44,6 +45,7 @@ export function LegalPage({ mode }: LegalPageProps) {
                 <span>{t('legal.backToSignIn')}</span>
               </Link>
             </Button>
+            <GithubLink />
             <LanguageSwitch />
             <ThemeSwitch />
           </div>

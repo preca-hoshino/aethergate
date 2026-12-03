@@ -7,6 +7,7 @@ import { api } from '@/lib/api-client'
 import { cn } from '@/lib/utils'
 import type { AuthProvidersResponse, PublicFooterInfo } from '@/types/api'
 import { BrandLogo } from '@/components/brand-logo'
+import { GithubLink } from '@/components/github-link'
 import { LanguageSwitch } from '@/components/language-switch'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
@@ -438,6 +439,7 @@ export function SignInPage() {
           <span>{t('brand.name')}</span>
         </Link>
         <div className="flex items-center gap-1">
+          <GithubLink href={repositoryUrl} />
           <LanguageSwitch />
           <ThemeSwitch />
         </div>

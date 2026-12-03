@@ -1,11 +1,8 @@
 import type { ReactNode } from 'react'
-import { Radio } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { useLiveMetricsStore } from '@/stores/use-live-metrics-store'
 import type { AuthUser } from '@/types/api'
-import { Badge } from '@/components/ui/badge'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { GithubLink } from '@/components/github-link'
 import { LanguageSwitch } from '@/components/language-switch'
 import { AppSidebar } from '@/components/layout/app-sidebar'
 import { CommandMenu } from '@/components/layout/CommandMenu'
@@ -21,15 +18,6 @@ interface AdminShellProps {
 }
 
 export function AdminShell({ user, children }: AdminShellProps) {
-  const { t } = useTranslation()
-
-  const wsConnected = useLiveMetricsStore((s) => s.connected)
-  const cadenceMode = useLiveMetricsStore((s) => s.cadenceMode)
-  const isAdmin = user.role === 'admin'
-
-  const cadenceLabel =
-    cadenceMode === 'realtime' ? t('common.cadenceRealtime') : t('common.cadenceEco')
-
   return (
     <SidebarProvider>
       <CommandMenu role={user.role} />
@@ -44,19 +32,13 @@ export function AdminShell({ user, children }: AdminShellProps) {
         <Header fixed>
           <Search />
 
-          <div className="ms-auto flex items-center gap-2">
-            {isAdmin && (
-              <Badge variant={wsConnected ? 'success' : 'secondary'} className="hidden sm:inline-flex">
-                <Radio className="size-3" />
-                <span>
-                  {wsConnected ? `${t('common.live')} (${cadenceLabel})` : t('common.offline')}
-                </span>
-              </Badge>
-            )}
-
+          <div className="ms-auto flex items-center gap-1">
+            <GithubLink />
             <LanguageSwitch />
             <ThemeSwitch />
-            <ProfileDropdown user={user} />
+            <div className="ms-1">
+              <ProfileDropdown user={user} />
+            </div>
           </div>
         </Header>
 
