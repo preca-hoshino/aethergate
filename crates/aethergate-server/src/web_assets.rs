@@ -15,6 +15,8 @@ struct FrontendAssets;
 const SPA_ROUTE_PREFIXES: &[&str] = &[
     "",
     "sign-in",
+    "terms",
+    "privacy",
     "nodes",
     "node-groups",
     "rules",
@@ -225,6 +227,8 @@ mod tests {
         assert!(is_allowed_spa_route("data-board"));
         assert!(!is_allowed_spa_route("analytics"));
         assert!(is_allowed_spa_route("sign-in"));
+        assert!(is_allowed_spa_route("terms"));
+        assert!(is_allowed_spa_route("privacy"));
         assert!(!is_allowed_spa_route("wp-login.php"));
         assert!(!is_allowed_spa_route(".env"));
         assert!(!is_allowed_spa_route("admin/secret"));

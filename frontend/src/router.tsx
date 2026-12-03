@@ -4,6 +4,7 @@ import { AuditLogsPage } from '@/pages/AuditLogsPage'
 import { ClashRulesPage } from '@/pages/ClashRulesPage'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { DataBoardPage } from '@/pages/DataBoardPage'
+import { LegalPage } from '@/pages/LegalPage'
 import { NodeDetailPage } from '@/pages/NodeDetailPage'
 import { NodeGroupsPage } from '@/pages/NodeGroupsPage'
 import { NodesPage } from '@/pages/NodesPage'
@@ -18,6 +19,18 @@ const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/sign-in',
   component: SignInPage,
+})
+
+const termsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/terms',
+  component: () => <LegalPage mode="terms" />,
+})
+
+const privacyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/privacy',
+  component: () => <LegalPage mode="privacy" />,
 })
 
 const dashboardRoute = createRoute({
@@ -82,6 +95,8 @@ const portalRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   signInRoute,
+  termsRoute,
+  privacyRoute,
   dashboardRoute,
   nodesRoute,
   nodeDetailRoute,

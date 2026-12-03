@@ -95,22 +95,60 @@ export const zhCN: TranslationSchema = {
     },
   },
   auth: {
-    badge: 'sing-box 1.12+ · 四协议统一编排',
-    brandTitle: 'Æthergate 控制平面',
-    heroHeadline: '零信任多节点代理编排与三维月度实时遥测。',
-    heroDescription:
-      '统一管理 VLESS Reality、Hysteria 2、TUIC v5 与 AnyTLS 节点，支持 Eco/Realtime 自适应遥测、Open API 与 OIDC 单点登录。',
-    heroFooter: '基于 OIDC 授权码 + PKCE 与 HttpOnly BFF 安全会话保护',
+    badge: 'sing-box 1.12+',
+    brandTitle: 'Æthergate',
+    heroHeadline: '多节点代理控制平面',
+    heroDescription: '四协议统一编排 · 实时遥测 · OIDC 零信任接入',
+    heroFooter: 'OIDC + PKCE · HttpOnly BFF',
     signInTitle: '登录 Æthergate',
-    signInDescription:
-      '使用所在组织的 OIDC 身份认证源登录。首次注册的用户需要等待管理员审批并分配节点权限后方可启用代理。',
-    checkingProvider: '正在检测 OIDC 认证源...',
+    signInDescription: '使用组织 OIDC 账号登录，首次登录需管理员审批。',
+    checkingProvider: '正在检测 OIDC...',
+    redirectingTo: '正在跳转至 {{provider}}...',
     continueWith: '使用 {{provider}} 继续',
-    oidcDisabledHint: '当前服务端未启用 OIDC 登录，请在 config.server.toml 中配置 [oidc]。',
-    localLoginDisabled: '系统策略已禁用本地密码登录，所有会话均通过 HttpOnly SameSite Cookie 维护。',
+    providerError: '无法连接认证服务状态接口。',
+    retryCheck: '重试',
+    oidcDisabledHint: '服务端未启用 OIDC，请在 config.server.toml 中配置 [oidc]。',
+    localLoginDisabled: '仅支持 OIDC 单点登录',
     signOutConfirmTitle: '确认退出登录',
     signOutConfirmDesc: '确定要退出当前账号吗？退出后需要重新通过 OIDC 进行身份认证。',
     signOutAction: '退出登录',
+  },
+  legal: {
+    backToSignIn: '返回登录',
+    termsTab: '使用条款',
+    privacyTab: '隐私政策',
+    terms: {
+      title: '使用条款',
+      subtitle: '本自托管 Æthergate 控制平面实例的访问与使用规范。',
+      s1Heading: '1. 授权准入',
+      s1Body:
+        '本服务面向受邀组织成员提供。首次通过 OIDC 登录的新账号默认处于待审批状态，需由管理员审批并分配节点权限后方可使用代理。',
+      s2Heading: '2. 个人凭据与订阅链接',
+      s2Body:
+        '您的订阅地址与代理鉴权凭据仅限本人使用，请勿转借、转售或公开传播生成的客户端配置文件。',
+      s3Heading: '3. 合规使用与权限管理',
+      s3Body:
+        '使用过程需遵守所在地区法律法规及实例运营规范。管理员有权随时停用代理权限、吊销在线会话或重置订阅令牌。',
+      s4Heading: '4. 开源许可说明',
+      s4Body:
+        'Æthergate 基于 AGPL-3.0 协议发布，实例的可用性与具体使用策略由部署运维方自行承担与管理。',
+    },
+    privacy: {
+      title: '隐私政策',
+      subtitle: '本自托管 Æthergate 实例的数据最小化处理说明。',
+      s1Heading: '1. 身份信息',
+      s1Body:
+        '系统仅保存 OIDC 认证所需的基础声明（用户标识 sub、显示名称、邮箱与头像链接）于实例自有 PostgreSQL 数据库，用于身份识别与权限管理。',
+      s2Heading: '2. 流量与会话遥测',
+      s2Body:
+        '节点仅上报聚合后的上下行流量字节数及当前活跃客户端 IP 与连接数，用于配额统计与运维排障；Æthergate 不记录代理通信明文及具体访问目标。',
+      s3Heading: '3. Cookie 与本地存储',
+      s3Body:
+        '登录态采用 HttpOnly SameSite 会话 Cookie 维护；浏览器本地存储仅用于保存界面语言、深浅主题与侧边栏布局偏好，无第三方统计追踪。',
+      s4Heading: '4. 数据归属与注销',
+      s4Body:
+        '所有业务数据完全留存于部署方控制的数据库内。如需停用或删除账号记录，请联系当前实例管理员处理。',
+    },
   },
   notFound: {
     code: '404',

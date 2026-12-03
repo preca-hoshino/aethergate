@@ -89,3 +89,29 @@
 ::view-transition-new(root) {
   z-index: 9999;
 }
+
+.bg-login-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 85% 75% at 55% 50%, #000 35%, transparent 100%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes star-ring-breathe {
+    0%,
+    100% {
+      opacity: 0.055;
+      transform: translateY(-50%) scale(1);
+    }
+    50% {
+      opacity: 0.085;
+      transform: translateY(-50%) scale(1.015);
+    }
+  }
+
+  .star-ring-breathe {
+    animation: star-ring-breathe 9s ease-in-out infinite;
+  }
+}

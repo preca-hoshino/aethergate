@@ -10,18 +10,19 @@ import { AdminShell } from '@/components/layout/AdminShell'
 import { Button } from '@/components/ui/button'
 
 const USER_ALLOWED_PATHS = new Set(['/portal', '/data-board'])
+const PUBLIC_PATHS = new Set(['/sign-in', '/terms', '/privacy'])
 
 export function RootLayout() {
   const { t } = useTranslation()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const navigate = useNavigate()
-  const isSignIn = pathname === '/sign-in'
+  const isPublicRoute = PUBLIC_PATHS.has(pathname)
 
   const { data: user, isLoading, isError } = useQuery({
     queryKey: ['auth-me'],
     queryFn: () => api.get<AuthUser>('/api/v1/auth/me'),
     retry: false,
-    enabled: !isSignIn,
+    enabled: !isPublicRoute,
   })
 
   useEffect(() => {
@@ -38,14 +39,14 @@ export function RootLayout() {
   }, [user])
 
   useEffect(() => {
-    if (!isSignIn && !isLoading && (isError || !user)) {
+    if (!isPublicRoute && !isLoading && (isError || !user)) {
       void navigate({ to: '/sign-in' })
-    } else if (user && user.role !== 'admin' && !USER_ALLOWED_PATHS.has(pathname) && !isSignIn) {
+    } else if (user && user.role !== 'admin' && !USER_ALLOWED_PATHS.has(pathname) && !isPublicRoute) {
       void navigate({ to: '/portal' })
     }
-  }, [isSignIn, isLoading, isError, user, pathname, navigate])
+  }, [isPublicRoute, isLoading, isError, user, pathname, navigate])
 
-  if (isSignIn) {
+  if (isPublicRoute) {
     return <Outlet />
   }
 

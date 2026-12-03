@@ -93,22 +93,60 @@ export const en = {
     },
   },
   auth: {
-    badge: 'sing-box 1.12+ · 4-Protocol Orchestration',
-    brandTitle: 'Æthergate Control Plane',
-    heroHeadline: 'Zero-trust multi-node proxy management & 3D monthly telemetry.',
-    heroDescription:
-      'Manage VLESS Reality, Hysteria 2, TUIC v5, and AnyTLS nodes with adaptive Eco/Realtime gRPC telemetry, Hysteria 2-inspired Open API, and OIDC single sign-on.',
-    heroFooter: 'Secured by OIDC Authorization Code + PKCE & HttpOnly BFF Sessions',
+    badge: 'sing-box 1.12+',
+    brandTitle: 'Æthergate',
+    heroHeadline: 'Multi-Node Proxy Control Plane',
+    heroDescription: '4-protocol orchestration · Real-time telemetry · OIDC zero-trust',
+    heroFooter: 'OIDC + PKCE · HttpOnly BFF',
     signInTitle: 'Sign in to Æthergate',
-    signInDescription:
-      "Authenticate with your organization's OIDC identity provider. New accounts require administrator approval before proxy access is enabled.",
-    checkingProvider: 'Checking OIDC provider...',
+    signInDescription: 'Use your organization OIDC account. New users require admin approval.',
+    checkingProvider: 'Checking OIDC...',
+    redirectingTo: 'Redirecting to {{provider}}...',
     continueWith: 'Continue with {{provider}}',
-    oidcDisabledHint: 'OIDC is currently disabled on this server. Configure [oidc] in config.server.toml.',
-    localLoginDisabled: 'Local password login is disabled by policy. All sessions use HttpOnly SameSite cookies.',
+    providerError: 'Failed to reach authentication endpoint.',
+    retryCheck: 'Retry',
+    oidcDisabledHint: 'OIDC is disabled on this server. Configure [oidc] in config.server.toml.',
+    localLoginDisabled: 'OIDC single sign-on only',
     signOutConfirmTitle: 'Sign out',
     signOutConfirmDesc: 'Are you sure you want to sign out? You will need to authenticate via OIDC again.',
     signOutAction: 'Sign out',
+  },
+  legal: {
+    backToSignIn: 'Back to Sign In',
+    termsTab: 'Terms of Use',
+    privacyTab: 'Privacy Policy',
+    terms: {
+      title: 'Terms of Use',
+      subtitle: 'Access rules for this self-hosted Æthergate control plane instance.',
+      s1Heading: '1. Authorized Access',
+      s1Body:
+        'This service is operated for invited organization members. New accounts remain pending until an administrator approves access and assigns node grants.',
+      s2Heading: '2. Personal Credentials & Subscriptions',
+      s2Body:
+        'Your subscription URL and proxy credentials are strictly personal. Do not share, resell, or publicly distribute generated client profiles.',
+      s3Heading: '3. Acceptable Use & Enforcement',
+      s3Body:
+        'Usage must comply with applicable laws and operator policies. Administrators may suspend proxy access, revoke active sessions, or rotate tokens at any time.',
+      s4Heading: '4. Open-Source License',
+      s4Body:
+        'Æthergate software is distributed under AGPL-3.0. Operational availability and node policies are governed solely by the instance operator.',
+    },
+    privacy: {
+      title: 'Privacy Policy',
+      subtitle: 'Minimal data processing practices for this self-hosted Æthergate instance.',
+      s1Heading: '1. Identity Data',
+      s1Body:
+        'Only essential OIDC claims (subject ID, display name, email, and avatar URL) are stored in the instance PostgreSQL database for access control.',
+      s2Heading: '2. Traffic & Session Telemetry',
+      s2Body:
+        'Nodes report aggregated uplink/downlink byte counters and active client IP/connection counts for quota enforcement and troubleshooting. Proxy payload contents and browsing destinations are not logged by Æthergate.',
+      s3Heading: '3. Cookies & Local Storage',
+      s3Body:
+        'Authentication uses an HttpOnly SameSite session cookie. Local browser storage is used solely for UI language, theme, and sidebar layout preferences.',
+      s4Heading: '4. Data Control & Retention',
+      s4Body:
+        'All data stays within the operator-controlled database. Contact your instance administrator to request account deactivation or removal.',
+    },
   },
   notFound: {
     code: '404',
