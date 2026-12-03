@@ -4835,6 +4835,48 @@ pub async fn preview_mihomo_rules(
     Ok(Json(preview))
 }
 
+/// Settings key for footer copyright and custom HTML in `panel_settings`.
+const SITE_FOOTER_SETTING_KEY: &str = "site_footer";
+/// Maximum allowed character count for `copyright_owner`.
+const MAX_COPYRIGHT_OWNER_CHARS: usize = 128;
+/// Maximum allowed character count for `footer_html`.
+const MAX_FOOTER_HTML_CHARS: usize = 8192;
+
+/// Persisted site-wide bottom bar configuration stored in `panel_settings`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SiteFooterSettings {
+    /// Rights holder name displayed alongside the copyright icon.
+    #[serde(default)]
+    pub copyright_owner: String,
+    /// Optional admin-authored HTML fragment rendered in the center slot.
+    #[serde(default)]
+    pub footer_html: String,
+}
+
+/// Request body for `PUT /api/v1/settings/footer`.
+#[derive(Debug, Deserialize)]
+pub struct UpdateSiteFooterRequest {
+    /// Rights holder name displayed alongside the copyright icon.
+    pub copyright_owner: String,
+    /// Raw HTML snippet rendered in the center slot of the footer.
+    pub footer_html: String,
+}
+
+/// Publicly fetchable bottom bar metadata returned by `GET /api/v1/system/footer`.
+#[derive(Debug, Serialize)]
+pub struct PublicFooterInfoDto {
+    /// Rights holder name configured by admins (empty string when unset).
+    pub copyright_owner: String,
+    /// Raw HTML snippet configured by admins (empty string when unset).
+    pub footer_html: String,
+    /// Short Git commit SHA (or `"unknown"` when unavailable).
+    pub commit: String,
+    /// Full Git commit SHA (or `"unknown"` when unavailable).
+    pub commit_full: String,
+    /// Upstream GitHub repository URL.
+    pub repository_url: &'static str,
+}
+
 /// Control-plane build, version, license, repository, and public icon metadata.
 #[derive(Debug, Serialize)]
 pub struct AboutInfoDto {
@@ -4863,17 +4905,117 @@ fn format_public_icon_url(public_base_url: &str, filename: &str) -> String {
     )
 }
 
-/// `GET /api/v1/system/about`
-pub async fn get_system_about(
-    State(state): State<AppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
-) -> Json<AboutInfoDto> {
+/// Returns `(short_commit, full_commit)` from compile-time build metadata.
+fn resolve_build_commit_pair() -> (String, String) {
     let commit_full = env!("AETHERGATE_BUILD_COMMIT").to_owned();
     let commit = if commit_full == "unknown" {
         "unknown".to_owned()
     } else {
         commit_full.chars().take(7).collect()
     };
+    (commit, commit_full)
+}
+
+/// Validates and normalizes `PUT /api/v1/settings/footer` input.
+fn validate_site_footer_input(req: &UpdateSiteFooterRequest) -> AppResult<SiteFooterSettings> {
+    let copyright_owner = req.copyright_owner.trim().to_owned();
+    if copyright_owner.chars().count() > MAX_COPYRIGHT_OWNER_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "copyright_owner must not exceed {MAX_COPYRIGHT_OWNER_CHARS} characters"
+        )));
+    }
+    let footer_html = req.footer_html.trim().to_owned();
+    if footer_html.chars().count() > MAX_FOOTER_HTML_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "footer_html must not exceed {MAX_FOOTER_HTML_CHARS} characters"
+        )));
+    }
+    Ok(SiteFooterSettings {
+        copyright_owner,
+        footer_html,
+    })
+}
+
+/// Loads persisted site footer settings from `panel_settings`.
+async fn load_site_footer_settings(db: &sqlx::PgPool) -> AppResult<SiteFooterSettings> {
+    let row = sqlx::query_scalar::<_, Value>("SELECT value FROM panel_settings WHERE key = $1")
+        .bind(SITE_FOOTER_SETTING_KEY)
+        .fetch_optional(db)
+        .await?;
+
+    if let Some(val) = row
+        && let Ok(parsed) = serde_json::from_value::<SiteFooterSettings>(val)
+    {
+        return Ok(parsed);
+    }
+    Ok(SiteFooterSettings::default())
+}
+
+/// `GET /api/v1/system/footer`
+///
+/// # Errors
+/// Returns a database error if loading footer settings fails.
+pub async fn get_system_footer(
+    State(state): State<AppState>,
+) -> AppResult<Json<PublicFooterInfoDto>> {
+    let settings = load_site_footer_settings(&state.db).await?;
+    let (commit, commit_full) = resolve_build_commit_pair();
+    Ok(Json(PublicFooterInfoDto {
+        copyright_owner: settings.copyright_owner,
+        footer_html: settings.footer_html,
+        commit,
+        commit_full,
+        repository_url: env!("CARGO_PKG_REPOSITORY"),
+    }))
+}
+
+/// `PUT /api/v1/settings/footer`
+///
+/// # Errors
+/// Returns `400 Bad Request` when limits are exceeded, or a database error.
+pub async fn update_site_footer(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+    Json(req): Json<UpdateSiteFooterRequest>,
+) -> AppResult<StatusCode> {
+    let normalized = validate_site_footer_input(&req)?;
+    let val = serde_json::to_value(&normalized)
+        .map_err(|e| AppError::BadRequest(format!("invalid footer settings JSON: {e}")))?;
+
+    sqlx::query(
+        r"
+        INSERT INTO panel_settings (key, value, updated_at)
+        VALUES ($1, $2, NOW())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        ",
+    )
+    .bind(SITE_FOOTER_SETTING_KEY)
+    .bind(val)
+    .execute(&state.db)
+    .await?;
+
+    record_audit_log(
+        &state,
+        admin.id,
+        "settings.site_footer.update",
+        "panel_settings",
+        Some(SITE_FOOTER_SETTING_KEY),
+        json!({
+            "has_copyright_owner": !normalized.copyright_owner.is_empty(),
+            "footer_html_len": normalized.footer_html.chars().count(),
+        }),
+    )
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/system/about`
+pub async fn get_system_about(
+    State(state): State<AppState>,
+    AuthenticatedUser(_user): AuthenticatedUser,
+) -> Json<AboutInfoDto> {
+    let (commit, commit_full) = resolve_build_commit_pair();
     let base_url = &state.config.server.public_base_url;
 
     Json(AboutInfoDto {
@@ -4966,5 +5108,32 @@ mod tests {
         let empty = parse_kick_request(b"").ok();
         assert!(empty.is_some_and(|r| r.node_id.is_none() && r.client_ip.is_none()));
         assert!(parse_kick_request(b"not-json").is_err());
+    }
+
+    #[test]
+    fn validate_site_footer_input_trims_and_enforces_limits() {
+        let valid = validate_site_footer_input(&UpdateSiteFooterRequest {
+            copyright_owner: "  2026 Æthergate  ".to_owned(),
+            footer_html: "  <a href=\"https://example.com\">ICP</a>  ".to_owned(),
+        });
+        assert_eq!(
+            valid.ok(),
+            Some(SiteFooterSettings {
+                copyright_owner: "2026 Æthergate".to_owned(),
+                footer_html: "<a href=\"https://example.com\">ICP</a>".to_owned(),
+            })
+        );
+
+        let too_long_owner = validate_site_footer_input(&UpdateSiteFooterRequest {
+            copyright_owner: "x".repeat(MAX_COPYRIGHT_OWNER_CHARS + 1),
+            footer_html: String::new(),
+        });
+        assert!(too_long_owner.is_err());
+
+        let too_long_html = validate_site_footer_input(&UpdateSiteFooterRequest {
+            copyright_owner: String::new(),
+            footer_html: "x".repeat(MAX_FOOTER_HTML_CHARS + 1),
+        });
+        assert!(too_long_html.is_err());
     }
 }

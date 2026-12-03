@@ -21,6 +21,24 @@ async fn healthz() -> StatusCode {
     StatusCode::OK
 }
 
+/// Builds the settings, Mihomo rules, and system metadata sub-router.
+fn build_settings_and_system_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/settings/mihomo-template",
+            get(panel::get_mihomo_template).put(panel::update_mihomo_template),
+        )
+        .route("/settings/footer", put(panel::update_site_footer))
+        .route(
+            "/mihomo/rules",
+            get(panel::get_mihomo_rules).put(panel::update_mihomo_rules),
+        )
+        .route("/mihomo/rules/parse", post(panel::parse_mihomo_rules))
+        .route("/mihomo/rules/preview", get(panel::preview_mihomo_rules))
+        .route("/system/about", get(panel::get_system_about))
+        .route("/system/footer", get(panel::get_system_footer))
+}
+
 /// Builds the admin/portal panel API sub-router (`/api/v1/*`).
 fn build_panel_api_router() -> Router<AppState> {
     Router::new()
@@ -111,17 +129,7 @@ fn build_panel_api_router() -> Router<AppState> {
             "/portal/subscriptions",
             get(panel::get_portal_subscriptions),
         )
-        .route(
-            "/settings/mihomo-template",
-            get(panel::get_mihomo_template).put(panel::update_mihomo_template),
-        )
-        .route(
-            "/mihomo/rules",
-            get(panel::get_mihomo_rules).put(panel::update_mihomo_rules),
-        )
-        .route("/mihomo/rules/parse", post(panel::parse_mihomo_rules))
-        .route("/mihomo/rules/preview", get(panel::preview_mihomo_rules))
-        .route("/system/about", get(panel::get_system_about))
+        .merge(build_settings_and_system_router())
 }
 
 /// Builds the complete Axum router with middleware layers.
