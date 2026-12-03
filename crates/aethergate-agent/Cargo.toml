@@ -1,7 +1,7 @@
 [package]
 name = "aethergate-agent"
 description = "Node daemon and sing-box supervisor for Aethergate"
-readme = "../../docs/README.md"
+readme = "../../README.md"
 keywords = ["sing-box", "daemon", "grpc", "telemetry"]
 categories = ["network-programming", "command-line-utilities"]
 version.workspace = true

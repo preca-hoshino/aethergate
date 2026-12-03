@@ -1,7 +1,7 @@
 [package]
 name = "aethergate-protocol"
 description = "Shared Open API DTOs, 4-protocol sing-box 1.12+ compiler, and HMAC auth for Aethergate"
-readme = "../../docs/README.md"
+readme = "../../README.md"
 keywords = ["sing-box", "proxy", "hysteria2", "telemetry"]
 categories = ["network-programming", "web-programming"]
 version.workspace = true
