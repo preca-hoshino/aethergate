@@ -201,7 +201,8 @@ export interface UserMonthlyTraffic {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
-  price_per_gb: number
+  total_cost: number
+  currency: string
 }
 
 export interface AboutInfo {
@@ -232,7 +233,6 @@ export interface NodeMonthlyTraffic {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
-  price_per_gb: number
 }
 
 export interface UserNodeMatrixRow {
@@ -246,7 +246,6 @@ export interface UserNodeMatrixRow {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
-  price_per_gb: number
 }
 
 export interface ProtocolMonthlyRow {
@@ -274,7 +273,6 @@ export interface DataBoardUser {
   total_downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
-  price_per_gb: number
 }
 
 export interface DataBoardNode {

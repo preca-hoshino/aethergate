@@ -3806,6 +3806,10 @@ pub struct UserMonthlyTrafficDto {
     pub peak_uplink_bps: i64,
     /// Peak downlink bps.
     pub peak_downlink_bps: i64,
+    /// Total monthly consumption cost across all nodes.
+    pub total_cost: f64,
+    /// Billing currency code (`"CNY"`).
+    pub currency: String,
 }
 
 /// `GET /api/v1/analytics/users`
@@ -3823,15 +3827,27 @@ pub async fn get_analytics_users(
             COALESCE(t.uplink_bytes, 0) AS uplink_bytes,
             COALESCE(t.downlink_bytes, 0) AS downlink_bytes,
             COALESCE(t.peak_uplink_bps, 0) AS peak_uplink_bps,
-            COALESCE(t.peak_downlink_bps, 0) AS peak_downlink_bps
+            COALESCE(t.peak_downlink_bps, 0) AS peak_downlink_bps,
+            COALESCE(c.total_cost, 0.0)::double precision AS total_cost,
+            $2::text AS currency
         FROM users u
         LEFT JOIN user_monthly_traffic t ON t.user_id = u.id AND t.stat_month = $1
+        LEFT JOIN (
+            SELECT
+                unm.user_id,
+                COALESCE(SUM(((unm.uplink_bytes + unm.downlink_bytes)::double precision / 1000000000.0) * n.price_per_gb), 0.0) AS total_cost
+            FROM user_node_monthly_traffic unm
+            JOIN nodes n ON n.id = unm.node_id
+            WHERE unm.stat_month = $1
+            GROUP BY unm.user_id
+        ) c ON c.user_id = u.id
         WHERE u.account_type = 'user'
           AND (u.deleted_at IS NULL OR (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) > 0)
         ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC
         ",
     )
     .bind(stat_month)
+    .bind(DEFAULT_BILLING_CURRENCY)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows))

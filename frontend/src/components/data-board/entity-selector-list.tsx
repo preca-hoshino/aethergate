@@ -3,7 +3,6 @@ import { Activity, CheckCheck, Search, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { formatBytes, formatBytesPerSecAsBps, formatCurrencyAmount } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
-import { CurrencyCode } from '@/components/currency-code'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -71,12 +70,7 @@ export function EntitySelectorList({
   const renderPrimaryValue = (val: number) => {
     if (measure === 'bandwidth') return formatBytesPerSecAsBps(val)
     if (measure === 'cost') {
-      return (
-        <span className="inline-flex items-center gap-1">
-          <span>{formatCurrencyAmount(val)}</span>
-          <CurrencyCode currency={currency} flagClassName="text-xs" className="text-muted-foreground text-[10px]" />
-        </span>
-      )
+      return `${formatCurrencyAmount(val)} ${currency}`
     }
     return formatBytes(val)
   }

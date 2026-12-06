@@ -1,9 +1,15 @@
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, ArrowDownToLine, ArrowUpFromLine, Server, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '@/lib/api-client'
-import { currentStatMonth, formatBytes, formatTimeShort } from '@/lib/formatters'
+import {
+  currentStatMonth,
+  formatBytes,
+  formatCurrencyAmount,
+  formatTimeShort,
+} from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import { useLiveMetricsStore } from '@/stores/use-live-metrics-store'
 import type { AnalyticsOverview, TimeSeriesBucket, UserMonthlyTraffic } from '@/types/api'
@@ -11,11 +17,13 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 export function DashboardPage() {
   const { t, i18n } = useTranslation()
   const month = currentStatMonth()
   const liveNodes = useLiveMetricsStore((s) => s.nodes)
+  const [rankBy, setRankBy] = useState<'traffic' | 'cost'>('traffic')
 
   const { data: overview, isLoading: overviewLoading } = useQuery({
     queryKey: ['analytics-overview', month],
@@ -31,6 +39,18 @@ export function DashboardPage() {
     queryKey: ['analytics-users', month],
     queryFn: () => api.get<UserMonthlyTraffic[]>(`/api/v1/analytics/users?month=${month}`),
   })
+
+  const rankedUsers = useMemo(() => {
+    const list = [...topUsers]
+    list.sort((a, b) => {
+      if (rankBy === 'cost') {
+        const diff = b.total_cost - a.total_cost
+        if (diff !== 0) return diff
+      }
+      return b.uplink_bytes + b.downlink_bytes - (a.uplink_bytes + a.downlink_bytes)
+    })
+    return list
+  }, [topUsers, rankBy])
 
   const totalTraffic =
     (overview?.total_uplink_bytes ?? 0) + (overview?.total_downlink_bytes ?? 0)
@@ -132,9 +152,27 @@ export function DashboardPage() {
 
         <div className="grid gap-4 lg:grid-cols-7">
           <Card className="lg:col-span-4">
-            <CardHeader>
-              <CardTitle>{t('dashboard.charts.throughputTitle')}</CardTitle>
-              <CardDescription>{t('dashboard.charts.throughputDesc')}</CardDescription>
+            <CardHeader className="flex flex-row items-start justify-between gap-2">
+              <div className="space-y-1">
+                <CardTitle>{t('dashboard.charts.throughputTitle')}</CardTitle>
+                <CardDescription>{t('dashboard.charts.throughputDesc')}</CardDescription>
+              </div>
+              <div className="text-muted-foreground flex shrink-0 items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="inline-block size-2.5 rounded-[2px]"
+                    style={{ backgroundColor: 'var(--chart-1)' }}
+                  />
+                  <span>{t('dashboard.charts.downlinkShort')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="inline-block size-2.5 rounded-[2px] border-[1.5px]"
+                    style={{ borderColor: 'var(--chart-1)' }}
+                  />
+                  <span>{t('dashboard.charts.uplinkShort')}</span>
+                </span>
+              </div>
             </CardHeader>
             <CardContent className="h-80 ps-2">
               {chartData.length > 0 ? (
@@ -161,7 +199,9 @@ export function DashboardPage() {
                     <Bar
                       dataKey="uplinkGiB"
                       name={t('dashboard.charts.uplinkGib')}
-                      fill="var(--chart-2)"
+                      fill="transparent"
+                      stroke="var(--chart-1)"
+                      strokeWidth={1.5}
                       radius={[4, 4, 0, 0]}
                     />
                   </BarChart>
@@ -175,9 +215,30 @@ export function DashboardPage() {
           </Card>
 
           <Card className="lg:col-span-3">
-            <CardHeader>
-              <CardTitle>{t('dashboard.topUsers.title')}</CardTitle>
-              <CardDescription>{t('dashboard.topUsers.desc')}</CardDescription>
+            <CardHeader className="flex flex-row items-start justify-between gap-2">
+              <div className="space-y-1">
+                <CardTitle>
+                  {rankBy === 'cost' ? t('dashboard.topUsers.titleCost') : t('dashboard.topUsers.title')}
+                </CardTitle>
+                <CardDescription>
+                  {rankBy === 'cost' ? t('dashboard.topUsers.descCost') : t('dashboard.topUsers.desc')}
+                </CardDescription>
+              </div>
+              <Tabs
+                value={rankBy}
+                onValueChange={(v) => {
+                  setRankBy(v as 'traffic' | 'cost')
+                }}
+              >
+                <TabsList className="h-8">
+                  <TabsTrigger value="traffic" className="px-2.5 text-xs">
+                    {t('dashboard.topUsers.tabTraffic')}
+                  </TabsTrigger>
+                  <TabsTrigger value="cost" className="px-2.5 text-xs">
+                    {t('dashboard.topUsers.tabCost')}
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
             </CardHeader>
             <CardContent className="space-y-4">
               {usersLoading && (
@@ -188,7 +249,7 @@ export function DashboardPage() {
                 </div>
               )}
               {!usersLoading &&
-                topUsers.slice(0, 6).map((u) => {
+                rankedUsers.slice(0, 6).map((u) => {
                   const email = u.email?.trim()
                   return (
                     <div key={u.user_id} className="flex items-center gap-3 text-sm">
@@ -218,8 +279,10 @@ export function DashboardPage() {
                           {email || u.proxy_username}
                         </div>
                       </div>
-                      <div className="font-mono text-xs font-medium">
-                        {formatBytes(u.uplink_bytes + u.downlink_bytes)}
+                      <div className="font-mono text-xs font-medium tabular-nums">
+                        {rankBy === 'cost'
+                          ? `${formatCurrencyAmount(u.total_cost)} ${u.currency}`
+                          : formatBytes(u.uplink_bytes + u.downlink_bytes)}
                       </div>
                     </div>
                   )
