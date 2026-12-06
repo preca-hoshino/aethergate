@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
-import { Search } from 'lucide-react'
+import { Activity, CheckCheck, Search, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
+import { formatBytes, formatBytesPerSecAsBps, formatCurrencyAmount } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
+import { CurrencyCode } from '@/components/currency-code'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,9 +16,9 @@ interface EntitySelectorListProps {
   items: ReadonlyArray<SelectableEntity>
   indicatorMode: 'legend' | 'checkbox'
   measure: MeasureKind
+  currency: string
   searchPlaceholder: string
   onToggle: (id: string) => void
-  onSelectOnly: (id: string) => void
   onSelectAll: () => void
   onClear: () => void
   onSelectActive: () => void
@@ -42,9 +43,9 @@ export function EntitySelectorList({
   items,
   indicatorMode,
   measure,
+  currency,
   searchPlaceholder,
   onToggle,
-  onSelectOnly,
   onSelectAll,
   onClear,
   onSelectActive,
@@ -63,8 +64,22 @@ export function EntitySelectorList({
     )
   }, [items, query])
 
-  const formatValue = (val: number) =>
-    measure === 'bandwidth' ? formatBytesPerSecAsBps(val) : formatBytes(val)
+  const allSelected = items.length > 0 && items.every((item) => item.selected)
+  const noneSelected = items.every((item) => !item.selected)
+  const hasActiveItems = items.some((item) => item.trafficBytes > 0)
+
+  const renderPrimaryValue = (val: number) => {
+    if (measure === 'bandwidth') return formatBytesPerSecAsBps(val)
+    if (measure === 'cost') {
+      return (
+        <span className="inline-flex items-center gap-1">
+          <span>{formatCurrencyAmount(val)}</span>
+          <CurrencyCode currency={currency} flagClassName="text-xs" className="text-muted-foreground text-[10px]" />
+        </span>
+      )
+    }
+    return formatBytes(val)
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -80,17 +95,39 @@ export function EntitySelectorList({
         />
       </div>
 
-      <div className="flex items-center justify-between gap-1 text-xs">
-        <div className="flex items-center gap-1">
-          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onSelectAll}>
-            {t('dataBoard.filter.selectAll')}
-          </Button>
-          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onClear}>
-            {t('dataBoard.filter.clear')}
-          </Button>
-        </div>
-        <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onSelectActive}>
-          {t('dataBoard.filter.activeOnly')}
+      <div className="bg-muted/40 grid grid-cols-3 gap-1 rounded-lg border p-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={allSelected}
+          className="hover:bg-background h-7 justify-center gap-1 px-1.5 text-xs font-normal shadow-none"
+          onClick={onSelectAll}
+        >
+          <CheckCheck className="size-3.5 shrink-0" />
+          <span className="truncate">{t('dataBoard.filter.selectAll')}</span>
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={noneSelected}
+          className="hover:bg-background h-7 justify-center gap-1 px-1.5 text-xs font-normal shadow-none"
+          onClick={onClear}
+        >
+          <X className="size-3.5 shrink-0" />
+          <span className="truncate">{t('dataBoard.filter.clear')}</span>
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={!hasActiveItems}
+          className="hover:bg-background h-7 justify-center gap-1 px-1.5 text-xs font-normal shadow-none"
+          onClick={onSelectActive}
+        >
+          <Activity className="size-3.5 shrink-0" />
+          <span className="truncate">{t('dataBoard.filter.activeOnly')}</span>
         </Button>
       </div>
 
@@ -188,18 +225,8 @@ export function EntitySelectorList({
                   )}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectOnly(item.id)
-                  }}
-                  className="text-muted-foreground hover:text-foreground shrink-0 rounded px-1.5 py-0.5 text-[11px] opacity-70 transition-opacity hover:bg-background sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
-                >
-                  {t('dataBoard.filter.onlyThis')}
-                </button>
-
                 <span className="shrink-0 font-mono text-xs font-medium tabular-nums">
-                  {formatValue(item.primaryValue)}
+                  {renderPrimaryValue(item.primaryValue)}
                 </span>
               </div>
             ))

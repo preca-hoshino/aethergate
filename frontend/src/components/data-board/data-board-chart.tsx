@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
+import { formatBytes, formatBytesPerSecAsBps, formatCurrencyAmount } from '@/lib/formatters'
+import { CurrencyCode } from '@/components/currency-code'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { BucketCellStat, ChartRow, ChartSeriesMeta, MeasureKind } from './types'
 
@@ -28,11 +29,61 @@ interface YAxisScale {
   formatTick: (rawVal: number) => string
 }
 
+const NICE_COST_STEPS = [
+  0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000,
+] as const
+
+function buildCostYAxisScale(
+  chartRows: ReadonlyArray<ChartRow>,
+  chartSeries: ReadonlyArray<ChartSeriesMeta>,
+  currency: string,
+): YAxisScale {
+  let maxRaw = 0
+  for (const row of chartRows) {
+    for (const s of chartSeries) {
+      const val = row[s.id]
+      if (typeof val === 'number' && val > maxRaw) {
+        maxRaw = val
+      }
+    }
+  }
+
+  if (!Number.isFinite(maxRaw) || maxRaw <= 0) {
+    return {
+      ticks: [0, 1, 2, 3, 4],
+      topRaw: 4,
+      formatTick: (rawVal: number) => (rawVal === 0 ? '0' : `${rawVal} ${currency}`),
+    }
+  }
+
+  const step =
+    NICE_COST_STEPS.find((candidate) => Math.ceil(maxRaw / candidate) <= 5) ??
+    Math.ceil(maxRaw / 5)
+  const intervalCount = Math.max(2, Math.ceil(maxRaw / step))
+  const ticks: number[] = []
+  for (let i = 0; i <= intervalCount; i += 1) {
+    ticks.push(Number((i * step).toFixed(4)))
+  }
+  const topRaw = ticks[ticks.length - 1] ?? 0
+  const decimals = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0
+
+  return {
+    ticks,
+    topRaw,
+    formatTick: (rawVal: number) =>
+      rawVal === 0 ? '0' : `${rawVal.toFixed(decimals)} ${currency}`,
+  }
+}
+
 function buildYAxisScale(
   chartRows: ReadonlyArray<ChartRow>,
   chartSeries: ReadonlyArray<ChartSeriesMeta>,
   measure: MeasureKind,
+  currency: string,
 ): YAxisScale {
+  if (measure === 'cost') {
+    return buildCostYAxisScale(chartRows, chartSeries, currency)
+  }
   const base = measure === 'bandwidth' ? 1000 : 1024
   const rawScale = measure === 'bandwidth' ? 8 : 1
   const units = measure === 'bandwidth' ? BPS_UNITS : BYTE_UNITS
@@ -106,6 +157,7 @@ interface DataBoardTooltipProps {
   label: string
   bucketTs: number | undefined
   measure: MeasureKind
+  currency: string
   seriesMetaMap: Map<string, ChartSeriesMeta>
   bucketStatsByTs: Map<number, Map<string, BucketCellStat>>
 }
@@ -116,6 +168,7 @@ function DataBoardTooltip({
   label,
   bucketTs,
   measure,
+  currency,
   seriesMetaMap,
   bucketStatsByTs,
 }: DataBoardTooltipProps) {
@@ -156,10 +209,18 @@ function DataBoardTooltip({
     <div className="bg-popover text-popover-foreground border-border min-w-60 rounded-lg border p-3 text-xs shadow-md">
       <div className="mb-1.5 flex items-center justify-between gap-4 border-b pb-1.5">
         <span className="font-mono font-semibold">{label}</span>
-        <span className="text-muted-foreground font-mono">
-          {measure === 'bandwidth'
-            ? `${t('dataBoard.tooltip.sumPeak')}: ${formatBytesPerSecAsBps(hourPeakSum)}`
-            : `${t('dataBoard.tooltip.sumTraffic')}: ${formatBytes(cumulativeTotalTraffic)}`}
+        <span className="text-muted-foreground inline-flex items-center gap-1 font-mono">
+          {measure === 'bandwidth' ? (
+            `${t('dataBoard.tooltip.sumPeak')}: ${formatBytesPerSecAsBps(hourPeakSum)}`
+          ) : measure === 'cost' ? (
+            <>
+              <span>{t('dataBoard.tooltip.sumCost')}:</span>
+              <span>{formatCurrencyAmount(cumulativeTotalTraffic)}</span>
+              <CurrencyCode currency={currency} flagClassName="text-xs" />
+            </>
+          ) : (
+            `${t('dataBoard.tooltip.sumTraffic')}: ${formatBytes(cumulativeTotalTraffic)}`
+          )}
         </span>
       </div>
       <div className="space-y-1">
@@ -169,16 +230,23 @@ function DataBoardTooltip({
           const cell = perSeries?.get(sid)
           const numericVal = typeof item.value === 'number' ? item.value : 0
           const hourlyTraffic = cell?.trafficBytes ?? 0
+          const hourlyCost = cell?.cost ?? 0
           const primaryText =
             measure === 'bandwidth'
               ? formatBytesPerSecAsBps(cell?.peakBps ?? numericVal)
-              : formatBytes(numericVal)
+              : measure === 'cost'
+                ? `${formatCurrencyAmount(numericVal)} ${currency}`
+                : formatBytes(numericVal)
           const secondaryText =
             measure === 'bandwidth'
               ? formatBytes(hourlyTraffic)
-              : hourlyTraffic > 0
-                ? `+${formatBytes(hourlyTraffic)}`
-                : null
+              : measure === 'cost'
+                ? hourlyCost > 0
+                  ? `+${formatCurrencyAmount(hourlyCost)}`
+                  : null
+                : hourlyTraffic > 0
+                  ? `+${formatBytes(hourlyTraffic)}`
+                  : null
 
           return (
             <div key={sid} className="flex items-center justify-between gap-4">
@@ -208,6 +276,7 @@ interface DataBoardChartProps {
   hasRawPoints: boolean
   month: string
   measure: MeasureKind
+  currency: string
   chartRows: ReadonlyArray<ChartRow>
   chartSeries: ReadonlyArray<ChartSeriesMeta>
   seriesMetaMap: Map<string, ChartSeriesMeta>
@@ -219,6 +288,7 @@ export function DataBoardChart({
   hasRawPoints,
   month,
   measure,
+  currency,
   chartRows,
   chartSeries,
   seriesMetaMap,
@@ -227,8 +297,8 @@ export function DataBoardChart({
   const { t, i18n } = useTranslation()
 
   const yScale = useMemo(
-    () => buildYAxisScale(chartRows, chartSeries, measure),
-    [chartRows, chartSeries, measure],
+    () => buildYAxisScale(chartRows, chartSeries, measure, currency),
+    [chartRows, chartSeries, measure, currency],
   )
   const dayTicks = useMemo(() => buildMonthDayTicks(chartRows), [chartRows])
   const formatDayTick = useMemo(() => {
@@ -298,6 +368,7 @@ export function DataBoardChart({
                   label={rowPayload?.tooltipLabel ?? ''}
                   bucketTs={rowPayload?.bucketTs}
                   measure={measure}
+                  currency={currency}
                   seriesMetaMap={seriesMetaMap}
                   bucketStatsByTs={bucketStatsByTs}
                 />

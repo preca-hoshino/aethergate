@@ -1,6 +1,6 @@
 import type { DataBoardScope } from '@/types/api'
 
-export type MeasureKind = 'traffic' | 'bandwidth'
+export type MeasureKind = 'traffic' | 'bandwidth' | 'cost'
 export type DirectionKind = 'total' | 'uplink' | 'downlink'
 export type SeriesDimension = 'user' | 'node'
 
@@ -38,6 +38,7 @@ export interface ChartSeriesMeta {
 export interface BucketCellStat {
   trafficBytes: number
   peakBps: number
+  cost: number
 }
 
 export interface ChartRow {

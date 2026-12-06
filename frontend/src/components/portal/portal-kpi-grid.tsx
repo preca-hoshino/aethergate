@@ -6,13 +6,14 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  Coins,
   Laptop,
-  Server,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
+import { formatBytes, formatCurrencyAmount } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import type { PortalSummary } from '@/types/api'
+import { CurrencyCode } from '@/components/currency-code'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
@@ -69,9 +70,6 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
     summary.max_connections !== null && summary.max_connections > 0
       ? Math.min(100, Math.round((summary.active_connections / summary.max_connections) * 100))
       : 0
-
-  const totalNodes = summary.node_usage.length
-  const onlineNodes = summary.node_usage.filter((n) => n.status === 'online').length
 
   const limitLabel = (state: LimitState) => {
     if (state === 'unlimited') return t('portal.kpi.unlimited')
@@ -189,16 +187,33 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
 
       <Card className="flex flex-col justify-between gap-2">
         <CardHeader className="flex flex-row items-center justify-between pb-0">
-          <CardTitle className="text-sm font-medium">{t('portal.kpi.availableNodes')}</CardTitle>
-          <Server className="text-muted-foreground size-4" />
+          <CardTitle className="text-sm font-medium">{t('portal.kpi.monthlyCost')}</CardTitle>
+          <Coins className="text-muted-foreground size-4" />
         </CardHeader>
         <CardContent className="flex flex-1 flex-col justify-between gap-3">
-          <div className="text-2xl font-bold tabular-nums">
-            {onlineNodes} / {totalNodes}
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold tabular-nums">
+              {formatCurrencyAmount(summary.total_cost)}
+            </span>
+            <CurrencyCode
+              currency={summary.currency}
+              className="text-muted-foreground text-xs font-medium"
+            />
           </div>
-          <p className="text-muted-foreground font-mono text-xs tabular-nums">
-            {t('portal.kpi.peakRate', { down: formatBytesPerSecAsBps(summary.peak_downlink_bps) })}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground text-xs">{t('portal.kpi.costHint')}</span>
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 px-2.5 text-xs"
+            >
+              <Link to="/data-board">
+                <span>{t('portal.kpi.details')}</span>
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </Button>
+          </div>
         </CardContent>
       </Card>
     </div>

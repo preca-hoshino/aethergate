@@ -151,6 +151,7 @@ export function DataBoardPage() {
         <CardHeader className="border-b pb-4">
           <DataBoardToolbar
             capabilities={capabilities}
+            currency={model.currency}
             measure={model.measure}
             direction={model.direction}
             seriesBy={model.seriesBy}
@@ -158,6 +159,7 @@ export function DataBoardPage() {
             summaryUplinkBytes={model.summaryUplinkBytes}
             summaryDownlinkBytes={model.summaryDownlinkBytes}
             summaryPeakBps={model.summaryPeakBps}
+            summaryCostTotal={model.summaryCostTotal}
             selectedUserCount={model.selectedUserCount}
             totalUserCount={model.totalUserCount}
             selectedNodeCount={model.selectedNodeCount}
@@ -177,6 +179,7 @@ export function DataBoardPage() {
               hasRawPoints={(data?.points.length ?? 0) > 0}
               month={month}
               measure={model.measure}
+              currency={model.currency}
               chartRows={model.chartRows}
               chartSeries={model.chartSeries}
               seriesMetaMap={model.seriesMetaMap}
@@ -187,6 +190,7 @@ export function DataBoardPage() {
               capabilities={capabilities}
               seriesBy={model.seriesBy}
               measure={model.measure}
+              currency={model.currency}
               userItems={model.userItems}
               nodeItems={model.nodeItems}
               selectedUserCount={model.selectedUserCount}
@@ -197,8 +201,6 @@ export function DataBoardPage() {
               isNodeFiltered={model.isNodeFiltered}
               onToggleUser={model.toggleUser}
               onToggleNode={model.toggleNode}
-              onSelectOnlyUser={model.selectOnlyUser}
-              onSelectOnlyNode={model.selectOnlyNode}
               onSelectAllUsers={model.selectAllUsers}
               onSelectAllNodes={model.selectAllNodes}
               onClearUsers={model.clearUsers}

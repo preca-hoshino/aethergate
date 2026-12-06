@@ -268,6 +268,7 @@ export function PortalPage() {
               <PortalNodeCard
                 key={node.node_id}
                 node={node}
+                currency={summary.currency}
                 totalUserTraffic={totalUserTraffic}
                 onOpenSessions={() => {
                   setSessionsNodeFilter({ nodeId: node.node_id, nodeName: node.node_name })

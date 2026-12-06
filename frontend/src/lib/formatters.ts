@@ -48,6 +48,34 @@ export function formatDateTime(iso: string, locale: string): string {
   }).format(date)
 }
 
+export const DEFAULT_BILLING_CURRENCY = 'CNY'
+export const BYTES_PER_GB = 1_000_000_000
+
+const CURRENCY_REGION_MAP: Record<string, string> = {
+  CNY: 'CN',
+  USD: 'US',
+  EUR: 'EU',
+  JPY: 'JP',
+  HKD: 'HK',
+  GBP: 'GB',
+}
+
+export function currencyToRegion(currency: string): string {
+  return CURRENCY_REGION_MAP[currency.trim().toUpperCase()] ?? 'CN'
+}
+
+export function calcTrafficCost(bytes: number, pricePerGb: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0
+  if (!Number.isFinite(pricePerGb) || pricePerGb <= 0) return 0
+  return (bytes / BYTES_PER_GB) * pricePerGb
+}
+
+export function formatCurrencyAmount(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '0.00'
+  if (amount < 0.01) return amount.toFixed(4)
+  return amount.toFixed(2)
+}
+
 export function formatTimeShort(iso: string, locale: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso

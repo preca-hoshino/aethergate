@@ -467,6 +467,33 @@ async fn list_user_granted_node_ids(state: &AppState, user_id: Uuid) -> AppResul
 // Nodes & 4-Protocol Builder
 // ---------------------------------------------------------------------------
 
+/// Hardcoded billing currency code (ISO 4217).
+const DEFAULT_BILLING_CURRENCY: &str = "CNY";
+
+/// Decimal gigabyte divisor (1 GB = 1,000,000,000 bytes).
+const BYTES_PER_GB: f64 = 1_000_000_000.0;
+
+/// Validates a node's per-GB price (`>= 0` and finite).
+fn validate_price_per_gb(price: f64) -> AppResult<f64> {
+    if !price.is_finite() || price < 0.0 {
+        return Err(AppError::BadRequest(
+            "price_per_gb must be a non-negative finite number".to_owned(),
+        ));
+    }
+    Ok(price)
+}
+
+/// Computes total traffic cost from combined uplink and downlink bytes.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+fn calc_traffic_cost(uplink_bytes: i64, downlink_bytes: i64, price_per_gb: f64) -> f64 {
+    if !price_per_gb.is_finite() || price_per_gb <= 0.0 {
+        return 0.0;
+    }
+    let total_bytes = uplink_bytes.max(0).saturating_add(downlink_bytes.max(0));
+    (total_bytes as f64 / BYTES_PER_GB) * price_per_gb
+}
+
 /// Summary node row returned by `GET /api/v1/nodes`.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct NodeSummaryDto {
@@ -512,6 +539,8 @@ pub struct NodeSummaryDto {
     pub month_uplink_bytes: i64,
     /// Current month downlink bytes.
     pub month_downlink_bytes: i64,
+    /// Per-GB price in billing currency.
+    pub price_per_gb: f64,
 }
 
 /// `GET /api/v1/nodes`
@@ -531,7 +560,8 @@ pub async fn list_nodes(
             n.uptime_secs, n.last_seen_at,
             COALESCE(ic.cnt, 0) AS inbound_count,
             COALESCE(mt.uplink_bytes, 0) AS month_uplink_bytes,
-            COALESCE(mt.downlink_bytes, 0) AS month_downlink_bytes
+            COALESCE(mt.downlink_bytes, 0) AS month_downlink_bytes,
+            n.price_per_gb
         FROM nodes n
         LEFT JOIN (
             SELECT node_id, COUNT(*)::bigint AS cnt
@@ -589,6 +619,8 @@ pub struct CreateNodeRequest {
     pub outbounds: Option<Value>,
     /// Optional custom DNS/route JSON object.
     pub dns_route: Option<Value>,
+    /// Optional per-GB price in billing currency (defaults to `0.0`).
+    pub price_per_gb: Option<f64>,
 }
 
 /// Default ISO region code when unspecified.
@@ -622,6 +654,11 @@ pub async fn create_node(
     }
     let normalized_region = normalize_region_code(&req.region)?;
     let trimmed_location = req.location.trim();
+    let price_per_gb = req
+        .price_per_gb
+        .map(validate_price_per_gb)
+        .transpose()?
+        .unwrap_or(0.0);
     let node_id = Uuid::new_v4();
     validate_node_parent_assignment(&state, node_id, req.parent_node_id).await?;
 
@@ -648,9 +685,9 @@ pub async fn create_node(
         r"
         INSERT INTO nodes (
             id, parent_node_id, name, host, region, location, tags,
-            hmac_secret_enc, tls_profile, outbounds, dns_route
+            hmac_secret_enc, tls_profile, outbounds, dns_route, price_per_gb
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         ",
     )
     .bind(node_id)
@@ -664,6 +701,7 @@ pub async fn create_node(
     .bind(tls_json)
     .bind(outbounds_json)
     .bind(dns_route_json)
+    .bind(price_per_gb)
     .execute(&state.db)
     .await?;
 
@@ -725,6 +763,8 @@ pub struct NodeDetailDto {
     pub dns_route: Value,
     /// Configured 4-protocol inbounds.
     pub inbounds: Vec<NodeInboundSpec>,
+    /// Per-GB price in billing currency.
+    pub price_per_gb: f64,
 }
 
 /// Internal DB row for `GET /api/v1/nodes/{id}`.
@@ -758,6 +798,8 @@ struct NodeRecordRow {
     outbounds: Value,
     /// Custom DNS/route JSON.
     dns_route: Value,
+    /// Per-GB price in billing currency.
+    price_per_gb: f64,
 }
 
 /// Stored inbound row.
@@ -789,7 +831,7 @@ pub async fn get_node_detail(
 ) -> AppResult<Json<NodeDetailDto>> {
     let node = sqlx::query_as::<_, NodeRecordRow>(
         r"
-        SELECT id, parent_node_id, name, host, region, location, status, hmac_secret_enc, tags, config_revision, user_revision, tls_profile, outbounds, dns_route
+        SELECT id, parent_node_id, name, host, region, location, status, hmac_secret_enc, tags, config_revision, user_revision, tls_profile, outbounds, dns_route, price_per_gb
         FROM nodes WHERE id = $1
         ",
     )
@@ -854,6 +896,7 @@ pub async fn get_node_detail(
         outbounds: node.outbounds,
         dns_route: node.dns_route,
         inbounds,
+        price_per_gb: node.price_per_gb,
     }))
 }
 
@@ -877,6 +920,8 @@ pub struct UpdateNodeRequest {
     pub outbounds: Option<Value>,
     /// Updated custom DNS/route JSON object.
     pub dns_route: Option<Value>,
+    /// Updated per-GB price in billing currency.
+    pub price_per_gb: Option<f64>,
 }
 
 /// `PATCH /api/v1/nodes/{id}`
@@ -909,6 +954,7 @@ pub async fn update_node(
         .map(normalize_region_code)
         .transpose()?;
     let normalized_location = req.location.map(|raw| raw.trim().to_owned());
+    let validated_price = req.price_per_gb.map(validate_price_per_gb).transpose()?;
 
     let (update_parent, next_parent) = match req.parent_node_id {
         TriStateParent::Unchanged => (false, old_parent),
@@ -940,6 +986,7 @@ pub async fn update_node(
             outbounds = COALESCE($9, outbounds),
             dns_route = COALESCE($10, dns_route),
             config_revision = CASE WHEN $11 THEN config_revision + 1 ELSE config_revision END,
+            price_per_gb = COALESCE($12, price_per_gb),
             updated_at = NOW()
         WHERE id = $1
         ",
@@ -955,6 +1002,7 @@ pub async fn update_node(
     .bind(outbounds_json)
     .bind(req.dns_route)
     .bind(bump_cfg)
+    .bind(validated_price)
     .execute(&state.db)
     .await?;
 
@@ -4002,6 +4050,8 @@ pub struct DataBoardUserDto {
     pub peak_uplink_bps: i64,
     /// Monthly peak downlink rate in bytes/sec.
     pub peak_downlink_bps: i64,
+    /// Per-GB price in billing currency.
+    pub price_per_gb: f64,
 }
 
 /// Node metadata and monthly totals for `GET /api/v1/analytics/data-board`.
@@ -4025,6 +4075,8 @@ pub struct DataBoardNodeDto {
     pub peak_uplink_bps: i64,
     /// Monthly peak downlink rate in bytes/sec.
     pub peak_downlink_bps: i64,
+    /// Per-GB price in billing currency.
+    pub price_per_gb: f64,
 }
 
 /// Sparse 3D hourly bucket `(bucket, user_id, node_id)` for `GET /api/v1/analytics/data-board`.
@@ -4061,6 +4113,8 @@ pub struct DataBoardTimeSeriesDto {
     pub end_at: DateTime<Utc>,
     /// Whether the requesting user's proxy access is enabled.
     pub proxy_enabled: bool,
+    /// Billing currency code (`"CNY"`).
+    pub currency: &'static str,
     /// Visible users ordered by monthly total traffic descending.
     pub users: Vec<DataBoardUserDto>,
     /// Visible nodes ordered by monthly total traffic descending.
@@ -4115,7 +4169,8 @@ async fn load_admin_data_board(
             COALESCE(t.uplink_bytes, 0)::bigint AS total_uplink_bytes,
             COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes,
             COALESCE(t.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
-            COALESCE(t.peak_downlink_bps, 0)::bigint AS peak_downlink_bps
+            COALESCE(t.peak_downlink_bps, 0)::bigint AS peak_downlink_bps,
+            n.price_per_gb
         FROM nodes n
         LEFT JOIN node_monthly_traffic t ON t.node_id = n.id AND t.stat_month = $1
         ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC, n.name ASC
@@ -4200,7 +4255,8 @@ async fn load_self_data_board(
             COALESCE(unm.uplink_bytes, 0)::bigint AS total_uplink_bytes,
             COALESCE(unm.downlink_bytes, 0)::bigint AS total_downlink_bytes,
             COALESCE(unm.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
-            COALESCE(unm.peak_downlink_bps, 0)::bigint AS peak_downlink_bps
+            COALESCE(unm.peak_downlink_bps, 0)::bigint AS peak_downlink_bps,
+            n.price_per_gb
         FROM nodes n
         LEFT JOIN user_node_monthly_traffic unm
             ON unm.node_id = n.id AND unm.user_id = $1 AND unm.stat_month = $2
@@ -4281,6 +4337,7 @@ pub async fn get_analytics_data_board(
         start_at,
         end_at,
         proxy_enabled: user.proxy_enabled,
+        currency: DEFAULT_BILLING_CURRENCY,
         users,
         nodes,
         points,
@@ -4362,6 +4419,10 @@ pub struct PortalSummaryDto {
     pub peak_downlink_bps: i64,
     /// Full subscription URL (`/sub/{token}`).
     pub subscription_url: String,
+    /// Billing currency code (`"CNY"`).
+    pub currency: &'static str,
+    /// Total monthly consumption cost across all granted nodes.
+    pub total_cost: f64,
     /// Per-node monthly breakdown for this user.
     pub node_usage: Vec<PortalNodeUsageDto>,
 }
@@ -4395,6 +4456,8 @@ pub struct PortalNodeUsageDto {
     pub active_devices: i64,
     /// Current active connections for this user on this node.
     pub active_connections: i64,
+    /// Per-GB price in billing currency.
+    pub price_per_gb: f64,
 }
 
 /// Account limits and live session totals loaded for the user portal.
@@ -4474,7 +4537,8 @@ async fn load_portal_node_usage(
             COALESCE(unm.peak_uplink_bps, 0) AS peak_uplink_bps,
             COALESCE(unm.peak_downlink_bps, 0) AS peak_downlink_bps,
             COALESCE(ns.active_devices, 0) AS active_devices,
-            COALESCE(ns.active_connections, 0) AS active_connections
+            COALESCE(ns.active_connections, 0) AS active_connections,
+            n.price_per_gb
         FROM nodes n
         LEFT JOIN nodes pn ON pn.id = n.parent_node_id
         LEFT JOIN user_node_monthly_traffic unm
@@ -4537,6 +4601,10 @@ pub async fn get_portal_summary(
         .unwrap_or((0, 0, 0, 0));
 
     let node_usage = load_portal_node_usage(&state, user.id, stat_month).await?;
+    let total_cost: f64 = node_usage
+        .iter()
+        .map(|node| calc_traffic_cost(node.uplink_bytes, node.downlink_bytes, node.price_per_gb))
+        .sum();
     let subscription_url =
         format_subscription_url(&state.config.server.public_base_url, &user.sub_token);
 
@@ -4554,6 +4622,8 @@ pub async fn get_portal_summary(
         peak_uplink_bps,
         peak_downlink_bps,
         subscription_url,
+        currency: DEFAULT_BILLING_CURRENCY,
+        total_cost,
         node_usage,
     }))
 }
@@ -5135,5 +5205,22 @@ mod tests {
             footer_html: "x".repeat(MAX_FOOTER_HTML_CHARS + 1),
         });
         assert!(too_long_html.is_err());
+    }
+
+    #[test]
+    fn price_per_gb_validation_and_cost_calculation_work() {
+        assert!(validate_price_per_gb(0.0).is_ok());
+        assert!(validate_price_per_gb(0.03).is_ok());
+        assert!(validate_price_per_gb(-0.01).is_err());
+        assert!(validate_price_per_gb(f64::NAN).is_err());
+        assert!(validate_price_per_gb(f64::INFINITY).is_err());
+
+        // 1 GB combined (400 MB up + 600 MB down) at 0.08 CNY/GB = 0.08 CNY
+        let cost = calc_traffic_cost(400_000_000, 600_000_000, 0.08);
+        assert!((cost - 0.08).abs() < 1e-12);
+
+        // Zero price or negative traffic yields zero cost
+        assert_eq!(calc_traffic_cost(1_000_000_000, 500_000_000, 0.0), 0.0);
+        assert_eq!(calc_traffic_cost(-100, -200, 1.5), 0.0);
     }
 }

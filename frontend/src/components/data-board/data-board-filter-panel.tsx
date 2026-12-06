@@ -13,6 +13,7 @@ interface DataBoardFilterPanelProps {
   capabilities: DataBoardCapabilities
   seriesBy: SeriesDimension
   measure: MeasureKind
+  currency: string
   userItems: ReadonlyArray<SelectableEntity>
   nodeItems: ReadonlyArray<SelectableEntity>
   selectedUserCount: number
@@ -23,8 +24,6 @@ interface DataBoardFilterPanelProps {
   isNodeFiltered: boolean
   onToggleUser: (id: string) => void
   onToggleNode: (id: string) => void
-  onSelectOnlyUser: (id: string) => void
-  onSelectOnlyNode: (id: string) => void
   onSelectAllUsers: () => void
   onSelectAllNodes: () => void
   onClearUsers: () => void
@@ -37,6 +36,7 @@ export function DataBoardFilterPanel({
   capabilities,
   seriesBy,
   measure,
+  currency,
   userItems,
   nodeItems,
   selectedUserCount,
@@ -47,8 +47,6 @@ export function DataBoardFilterPanel({
   isNodeFiltered,
   onToggleUser,
   onToggleNode,
-  onSelectOnlyUser,
-  onSelectOnlyNode,
   onSelectAllUsers,
   onSelectAllNodes,
   onClearUsers,
@@ -114,9 +112,9 @@ export function DataBoardFilterPanel({
           items={userItems}
           indicatorMode={userIndicatorMode}
           measure={measure}
+          currency={currency}
           searchPlaceholder={t('dataBoard.filter.searchUsers')}
           onToggle={onToggleUser}
-          onSelectOnly={onSelectOnlyUser}
           onSelectAll={onSelectAllUsers}
           onClear={onClearUsers}
           onSelectActive={onSelectActiveUsers}
@@ -126,9 +124,9 @@ export function DataBoardFilterPanel({
           items={nodeItems}
           indicatorMode={nodeIndicatorMode}
           measure={measure}
+          currency={currency}
           searchPlaceholder={t('dataBoard.filter.searchNodes')}
           onToggle={onToggleNode}
-          onSelectOnly={onSelectOnlyNode}
           onSelectAll={onSelectAllNodes}
           onClear={onClearNodes}
           onSelectActive={onSelectActiveNodes}

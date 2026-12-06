@@ -45,6 +45,7 @@ export interface NodeSummary {
   inbound_count: number
   month_uplink_bytes: number
   month_downlink_bytes: number
+  price_per_gb: number
 }
 
 export interface NodeSessionRow {
@@ -102,6 +103,7 @@ export interface NodeDetail {
   outbounds: Array<Record<string, unknown>>
   dns_route: Record<string, unknown>
   inbounds: NodeInboundSpec[]
+  price_per_gb: number
 }
 
 export interface NodeGroupMemberSummary {
@@ -199,6 +201,7 @@ export interface UserMonthlyTraffic {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  price_per_gb: number
 }
 
 export interface AboutInfo {
@@ -229,6 +232,7 @@ export interface NodeMonthlyTraffic {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  price_per_gb: number
 }
 
 export interface UserNodeMatrixRow {
@@ -242,6 +246,7 @@ export interface UserNodeMatrixRow {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  price_per_gb: number
 }
 
 export interface ProtocolMonthlyRow {
@@ -269,6 +274,7 @@ export interface DataBoardUser {
   total_downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  price_per_gb: number
 }
 
 export interface DataBoardNode {
@@ -281,6 +287,7 @@ export interface DataBoardNode {
   total_downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  price_per_gb: number
 }
 
 export interface DataBoardPoint {
@@ -300,6 +307,7 @@ export interface DataBoardTimeSeries {
   start_at: string
   end_at: string
   proxy_enabled: boolean
+  currency: string
   users: DataBoardUser[]
   nodes: DataBoardNode[]
   points: DataBoardPoint[]
@@ -330,6 +338,7 @@ export interface PortalNodeUsage {
   peak_downlink_bps: number
   active_devices: number
   active_connections: number
+  price_per_gb: number
 }
 
 export interface PortalSummary {
@@ -346,6 +355,8 @@ export interface PortalSummary {
   peak_uplink_bps: number
   peak_downlink_bps: number
   subscription_url: string
+  currency: string
+  total_cost: number
   node_usage: PortalNodeUsage[]
 }
 

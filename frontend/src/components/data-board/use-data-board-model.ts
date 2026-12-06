@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { DataBoardPoint, DataBoardTimeSeries } from '@/types/api'
+import { calcTrafficCost, DEFAULT_BILLING_CURRENCY } from '@/lib/formatters'
 import { formatNodeRegionSummary, regionToFlag } from '@/lib/region'
 import { buildColorMap } from './capabilities'
 import type {
@@ -163,39 +164,54 @@ export function useDataBoardModel({
     () => buildColorMap(data?.nodes ?? [], (n) => n.node_id),
     [data],
   )
+  const nodePriceMap = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const n of data?.nodes ?? []) {
+      map.set(n.node_id, n.price_per_gb)
+    }
+    return map
+  }, [data])
 
   const aggregated = useMemo(() => {
-    const userAgg = new Map<string, { trafficBytes: number; peakBps: number }>()
-    const nodeAgg = new Map<string, { trafficBytes: number; peakBps: number }>()
+    const userAgg = new Map<string, { trafficBytes: number; peakBps: number; cost: number }>()
+    const nodeAgg = new Map<string, { trafficBytes: number; peakBps: number; cost: number }>()
     const bucketStatsByTs = new Map<number, Map<string, BucketCellStat>>()
     const hourPeakSumByTs = new Map<number, number>()
 
     let summaryUplinkBytes = 0
     let summaryDownlinkBytes = 0
+    let summaryCostTotal = 0
 
     for (const p of data?.points ?? []) {
       const userSelected = selectedUserIds.has(p.user_id)
       const nodeSelected = selectedNodeIds.has(p.node_id)
       const trafficVal = pickTrafficBytes(p, direction)
       const peakVal = pickPeakBps(p, direction)
+      const costVal = calcTrafficCost(
+        p.uplink_bytes + p.downlink_bytes,
+        nodePriceMap.get(p.node_id) ?? 0,
+      )
 
       if (nodeSelected) {
-        const prev = userAgg.get(p.user_id) ?? { trafficBytes: 0, peakBps: 0 }
+        const prev = userAgg.get(p.user_id) ?? { trafficBytes: 0, peakBps: 0, cost: 0 }
         prev.trafficBytes += trafficVal
         prev.peakBps = Math.max(prev.peakBps, peakVal)
+        prev.cost += costVal
         userAgg.set(p.user_id, prev)
       }
 
       if (userSelected) {
-        const prev = nodeAgg.get(p.node_id) ?? { trafficBytes: 0, peakBps: 0 }
+        const prev = nodeAgg.get(p.node_id) ?? { trafficBytes: 0, peakBps: 0, cost: 0 }
         prev.trafficBytes += trafficVal
         prev.peakBps = Math.max(prev.peakBps, peakVal)
+        prev.cost += costVal
         nodeAgg.set(p.node_id, prev)
       }
 
       if (userSelected && nodeSelected) {
         summaryUplinkBytes += p.uplink_bytes
         summaryDownlinkBytes += p.downlink_bytes
+        summaryCostTotal += costVal
 
         const ts = Math.floor(Date.parse(p.bucket) / HOUR_MS) * HOUR_MS
         const seriesKey = effectiveSeriesBy === 'user' ? p.user_id : p.node_id
@@ -205,9 +221,10 @@ export function useDataBoardModel({
           perSeries = new Map<string, BucketCellStat>()
           bucketStatsByTs.set(ts, perSeries)
         }
-        const cell = perSeries.get(seriesKey) ?? { trafficBytes: 0, peakBps: 0 }
+        const cell = perSeries.get(seriesKey) ?? { trafficBytes: 0, peakBps: 0, cost: 0 }
         cell.trafficBytes += trafficVal
         cell.peakBps += peakVal
+        cell.cost += costVal
         perSeries.set(seriesKey, cell)
 
         hourPeakSumByTs.set(ts, (hourPeakSumByTs.get(ts) ?? 0) + peakVal)
@@ -228,6 +245,7 @@ export function useDataBoardModel({
       summaryUplinkBytes,
       summaryDownlinkBytes,
       summaryPeakBps,
+      summaryCostTotal,
     }
   }, [
     data,
@@ -235,6 +253,7 @@ export function useDataBoardModel({
     selectedNodeIds,
     direction,
     effectiveSeriesBy,
+    nodePriceMap,
   ])
 
   const userItems = useMemo<SelectableEntity[]>(() => {
@@ -246,6 +265,7 @@ export function useDataBoardModel({
       const peakBps = isNodeFiltered
         ? (agg?.peakBps ?? 0)
         : (agg?.peakBps ?? pickEntityFallbackPeak(u.peak_uplink_bps, u.peak_downlink_bps, direction))
+      const cost = agg?.cost ?? 0
       const email = u.email?.trim()
 
       return {
@@ -258,7 +278,7 @@ export function useDataBoardModel({
         isDeleted: u.is_deleted,
         color: userColorMap.get(u.user_id) ?? '#2563eb',
         selected: selectedUserIds.has(u.user_id),
-        primaryValue: measure === 'bandwidth' ? peakBps : trafficBytes,
+        primaryValue: measure === 'bandwidth' ? peakBps : measure === 'cost' ? cost : trafficBytes,
         trafficBytes,
       }
     })
@@ -287,6 +307,9 @@ export function useDataBoardModel({
       const peakBps = isUserFiltered
         ? (agg?.peakBps ?? 0)
         : (agg?.peakBps ?? pickEntityFallbackPeak(n.peak_uplink_bps, n.peak_downlink_bps, direction))
+      const cost = isUserFiltered
+        ? (agg?.cost ?? 0)
+        : calcTrafficCost(n.total_uplink_bytes + n.total_downlink_bytes, n.price_per_gb)
 
       const regionText = formatNodeRegionSummary(n.region, n.location)
       return {
@@ -298,7 +321,7 @@ export function useDataBoardModel({
         status: n.status,
         color: nodeColorMap.get(n.node_id) ?? '#2563eb',
         selected: selectedNodeIds.has(n.node_id),
-        primaryValue: measure === 'bandwidth' ? peakBps : trafficBytes,
+        primaryValue: measure === 'bandwidth' ? peakBps : measure === 'cost' ? cost : trafficBytes,
         trafficBytes,
       }
     })
@@ -393,6 +416,10 @@ export function useDataBoardModel({
         const cell = perSeries?.get(s.id)
         if (measure === 'bandwidth') {
           row[s.id] = cell?.peakBps ?? 0
+        } else if (measure === 'cost') {
+          const nextTotal = (runningTotals.get(s.id) ?? 0) + (cell?.cost ?? 0)
+          runningTotals.set(s.id, nextTotal)
+          row[s.id] = nextTotal
         } else {
           const nextTotal = (runningTotals.get(s.id) ?? 0) + (cell?.trafficBytes ?? 0)
           runningTotals.set(s.id, nextTotal)
@@ -417,14 +444,6 @@ export function useDataBoardModel({
     },
     [allNodeIds],
   )
-
-  const selectOnlyUser = useCallback((id: string) => {
-    setUserSelection(new Set([id]))
-  }, [])
-
-  const selectOnlyNode = useCallback((id: string) => {
-    setNodeSelection(new Set([id]))
-  }, [])
 
   const selectAllUsers = useCallback(() => {
     setUserSelection(null)
@@ -468,6 +487,7 @@ export function useDataBoardModel({
   )
 
   return {
+    currency: data?.currency ?? DEFAULT_BILLING_CURRENCY,
     measure,
     setMeasure,
     direction,
@@ -491,10 +511,9 @@ export function useDataBoardModel({
     summaryUplinkBytes: aggregated.summaryUplinkBytes,
     summaryDownlinkBytes: aggregated.summaryDownlinkBytes,
     summaryPeakBps: aggregated.summaryPeakBps,
+    summaryCostTotal: aggregated.summaryCostTotal,
     toggleUser,
     toggleNode,
-    selectOnlyUser,
-    selectOnlyNode,
     selectAllUsers,
     selectAllNodes,
     clearUsers,

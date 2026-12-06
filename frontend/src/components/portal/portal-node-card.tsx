@@ -1,8 +1,9 @@
 import { ArrowDown, ArrowUp, GitBranch, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { formatBytes, formatBytesPerSecAsBps } from '@/lib/formatters'
+import { calcTrafficCost, formatBytes, formatBytesPerSecAsBps, formatCurrencyAmount } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import type { PortalNodeUsage } from '@/types/api'
+import { CurrencyCode } from '@/components/currency-code'
 import { NodeSummaryCell } from '@/components/entity-summary-cell'
 import { SessionsCellButton } from '@/components/live-sessions-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +11,7 @@ import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 
 export interface PortalNodeCardProps {
   node: PortalNodeUsage
+  currency: string
   totalUserTraffic: number
   onOpenSessions: () => void
 }
@@ -17,11 +19,12 @@ export interface PortalNodeCardProps {
 /**
  * Per-node usage card for the user portal matching NodeCard styling, without per-node URI copying.
  */
-export function PortalNodeCard({ node, totalUserTraffic, onOpenSessions }: PortalNodeCardProps) {
+export function PortalNodeCard({ node, currency, totalUserTraffic, onOpenSessions }: PortalNodeCardProps) {
   const { t } = useTranslation()
 
   const isLogical = Boolean(node.parent_node_id)
   const nodeTotal = node.uplink_bytes + node.downlink_bytes
+  const nodeCost = calcTrafficCost(nodeTotal, node.price_per_gb)
   const sharePct =
     totalUserTraffic > 0 ? Math.min(100, Math.round((nodeTotal / totalUserTraffic) * 100)) : 0
 
@@ -124,9 +127,14 @@ export function PortalNodeCard({ node, totalUserTraffic, onOpenSessions }: Porta
           title={t('portal.sessions.nodeTitle', { name: node.node_name })}
           onClick={onOpenSessions}
         />
-        {!isActive && (
-          <span className="text-muted-foreground text-[11px]">{t('portal.nodes.idle')}</span>
-        )}
+        <div className="text-muted-foreground flex items-center gap-2 font-mono text-[11px] tabular-nums">
+          <span>{formatCurrencyAmount(node.price_per_gb)}/GB</span>
+          <span>·</span>
+          <span className="text-foreground inline-flex items-center gap-1 font-semibold">
+            <span>{formatCurrencyAmount(nodeCost)}</span>
+            <CurrencyCode currency={currency} flagClassName="text-xs" className="text-[10px]" />
+          </span>
+        </div>
       </CardFooter>
     </Card>
   )

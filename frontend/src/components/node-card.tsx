@@ -14,10 +14,11 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { formatBytes } from '@/lib/formatters'
+import { formatBytes, formatCurrencyAmount } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import type { LiveNodeMetric } from '@/stores/use-live-metrics-store'
 import type { NodeSummary } from '@/types/api'
+import { CurrencyCode } from '@/components/currency-code'
 import { NodeSummaryCell } from '@/components/entity-summary-cell'
 import { SessionsCellButton } from '@/components/live-sessions-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -232,13 +233,19 @@ export function NodeCard({
       </CardContent>
 
       <CardFooter className="flex items-center justify-between gap-2 border-t px-4 pt-3 pb-0">
-        <SessionsCellButton
-          devicesLabel={String(devices)}
-          connectionsLabel={String(connections)}
-          toneClass={sessionToneClass}
-          title={t('nodes.sessionsDialog.title', { name: node.name })}
-          onClick={onOpenSessions}
-        />
+        <div className="flex items-center gap-2">
+          <SessionsCellButton
+            devicesLabel={String(devices)}
+            connectionsLabel={String(connections)}
+            toneClass={sessionToneClass}
+            title={t('nodes.sessionsDialog.title', { name: node.name })}
+            onClick={onOpenSessions}
+          />
+          <Badge variant="outline" className="h-6 gap-1 px-2 font-mono text-[11px] font-normal">
+            <CurrencyCode flagClassName="text-xs" />
+            <span>{formatCurrencyAmount(node.price_per_gb)}/GB</span>
+          </Badge>
+        </div>
 
         <Button asChild variant="outline" size="sm" className="h-7 px-2.5 text-xs">
           <Link to="/nodes/$nodeId" params={{ nodeId: node.id }}>

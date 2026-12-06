@@ -13,6 +13,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { NodeSummary } from '@/types/api'
 import { AgentConfigSnippet } from '@/components/agent-config-snippet'
+import { CurrencyCode } from '@/components/currency-code'
 import { RegionFlag } from '@/components/region-flag'
 import { Button } from '@/components/ui/button'
 import {
@@ -43,6 +44,7 @@ export interface NodeBasicEditable {
   region: string
   location: string
   parent_node_id: string | null
+  price_per_gb: number
 }
 
 interface BootstrapResult {
@@ -70,6 +72,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
   const [regionOpen, setRegionOpen] = useState(false)
   const [location, setLocation] = useState('')
   const [parentNodeId, setParentNodeId] = useState<string>('physical')
+  const [pricePerGb, setPricePerGb] = useState('0')
   const [bootstrap, setBootstrap] = useState<BootstrapResult | null>(null)
 
   useEffect(() => {
@@ -85,12 +88,14 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
       setRegion(isValidRegionCode(normalized) && normalized !== 'XX' ? normalized : '')
       setLocation(node.location)
       setParentNodeId(node.parent_node_id ?? 'physical')
+      setPricePerGb(String(node.price_per_gb))
     } else {
       setName('')
       setHost('')
       setRegion('JP')
       setLocation('')
       setParentNodeId('physical')
+      setPricePerGb('0')
     }
   }, [open, node])
 
@@ -113,6 +118,9 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
     [normalizedRegion],
   )
 
+  const parsedPrice = Number(pricePerGb.trim() === '' ? '0' : pricePerGb)
+  const priceValid = Number.isFinite(parsedPrice) && parsedPrice >= 0
+
   const createMutation = useMutation({
     mutationFn: () =>
       api.post<BootstrapResult>('/api/v1/nodes', {
@@ -121,6 +129,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
         region: normalizedRegion,
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
+        price_per_gb: parsedPrice,
       }),
     onSuccess: (res) => {
       setBootstrap(res)
@@ -142,6 +151,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
         region: normalizedRegion,
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
+        price_per_gb: parsedPrice,
       })
     },
     onSuccess: () => {
@@ -160,7 +170,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
 
   const isPending = createMutation.isPending || updateMutation.isPending
   const regionValid = isValidRegionCode(normalizedRegion) && normalizedRegion !== 'XX'
-  const canSubmit = !isPending && Boolean(name.trim()) && Boolean(host.trim()) && regionValid
+  const canSubmit = !isPending && Boolean(name.trim()) && Boolean(host.trim()) && regionValid && priceValid
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -312,6 +322,28 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
               {hasChildNodes && (
                 <p className="text-muted-foreground text-xs">{t('nodes.form.hasChildrenHint')}</p>
               )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="flex items-center gap-1.5">
+                <span>{t('nodes.form.pricePerGb')}</span>
+                <span className="text-muted-foreground inline-flex items-center gap-1 text-xs font-normal">
+                  (<CurrencyCode flagClassName="text-xs" /> / GB)
+                </span>
+              </Label>
+              <Input
+                type="number"
+                min="0"
+                step="0.01"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={pricePerGb}
+                onChange={(e) => {
+                  setPricePerGb(e.target.value)
+                }}
+                className="font-mono"
+              />
+              <p className="text-muted-foreground text-xs">{t('nodes.form.pricePerGbHint')}</p>
             </div>
           </div>
         )}
