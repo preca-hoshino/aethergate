@@ -4050,8 +4050,6 @@ pub struct DataBoardUserDto {
     pub peak_uplink_bps: i64,
     /// Monthly peak downlink rate in bytes/sec.
     pub peak_downlink_bps: i64,
-    /// Per-GB price in billing currency.
-    pub price_per_gb: f64,
 }
 
 /// Node metadata and monthly totals for `GET /api/v1/analytics/data-board`.
