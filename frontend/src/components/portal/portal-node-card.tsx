@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import { calcTrafficCost, formatBytes, formatBytesPerSecAsBps, formatCurrencyAmount } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import type { PortalNodeUsage } from '@/types/api'
-import { CurrencyCode } from '@/components/currency-code'
 import { NodeSummaryCell } from '@/components/entity-summary-cell'
 import { SessionsCellButton } from '@/components/live-sessions-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -128,11 +127,12 @@ export function PortalNodeCard({ node, currency, totalUserTraffic, onOpenSession
           onClick={onOpenSessions}
         />
         <div className="text-muted-foreground flex items-center gap-2 font-mono text-[11px] tabular-nums">
-          <span>{formatCurrencyAmount(node.price_per_gb)}/GB</span>
+          <span>
+            {formatCurrencyAmount(node.price_per_gb)} {currency}/GB
+          </span>
           <span>·</span>
-          <span className="text-foreground inline-flex items-center gap-1 font-semibold">
-            <span>{formatCurrencyAmount(nodeCost)}</span>
-            <CurrencyCode currency={currency} flagClassName="text-xs" className="text-[10px]" />
+          <span className="text-foreground font-semibold">
+            {formatCurrencyAmount(nodeCost)} {currency}
           </span>
         </div>
       </CardFooter>
