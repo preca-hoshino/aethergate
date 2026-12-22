@@ -343,8 +343,8 @@ export interface PortalNodeUsage {
   active_connections: number
   price_per_gb: number
   billing_machine_id: string
-  billing_machine_name: string
-  fixed_fee_monthly: number
+  
+  amortized_fixed_fee: number
 }
 
 export interface PortalSummary {

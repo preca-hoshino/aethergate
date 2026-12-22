@@ -12,7 +12,6 @@ export interface PortalNodeCardProps {
   node: PortalNodeUsage
   currency: string
   totalUserTraffic: number
-  fixedFee: number
   onOpenSessions: () => void
 }
 
@@ -23,7 +22,6 @@ export function PortalNodeCard({
   node,
   currency,
   totalUserTraffic,
-  fixedFee,
   onOpenSessions,
 }: PortalNodeCardProps) {
   const { t } = useTranslation()
@@ -135,7 +133,7 @@ export function PortalNodeCard({
         />
         <div className="text-muted-foreground flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
           <span className="text-foreground font-medium">
-            {formatCurrencyAmount(fixedFee)} {currency}/{t('nodes.form.perMonth')}
+            {formatCurrencyAmount(node.amortized_fixed_fee)} {currency}/{t('nodes.form.perMonth')}
           </span>
           <span>·</span>
           <span>

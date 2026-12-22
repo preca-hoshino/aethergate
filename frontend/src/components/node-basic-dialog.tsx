@@ -137,7 +137,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
         price_per_gb: parsedPrice,
-        fixed_fee_monthly: parentNodeId === 'physical' ? parsedFixedFee : 0,
+        fixed_fee_monthly: parsedFixedFee,
       }),
     onSuccess: (res) => {
       setBootstrap(res)
@@ -160,7 +160,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
         price_per_gb: parsedPrice,
-        fixed_fee_monthly: parentNodeId === 'physical' ? parsedFixedFee : 0,
+        fixed_fee_monthly: parsedFixedFee,
       })
     },
     onSuccess: () => {
@@ -357,7 +357,11 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
 
             <div className="space-y-1.5">
               <Label className="flex items-center gap-1.5">
-                <span>{t('nodes.form.fixedFeeMonthly')}</span>
+                <span>
+                  {isLogical
+                    ? t('nodes.form.logicalFeeMonthly')
+                    : t('nodes.form.fixedFeeMonthly')}
+                </span>
                 <span className="text-muted-foreground inline-flex items-center gap-1 text-xs font-normal">
                   (<CurrencyCode flagClassName="text-xs" /> / {t('nodes.form.perMonth')})
                 </span>
@@ -369,7 +373,6 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
                 inputMode="decimal"
                 placeholder="0.00"
                 value={fixedFeeMonthly}
-                disabled={isLogical}
                 onChange={(e) => {
                   setFixedFeeMonthly(e.target.value)
                 }}

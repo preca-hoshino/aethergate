@@ -190,9 +190,6 @@ export function PortalPage() {
     : null
 
   const totalUserTraffic = summary.uplink_bytes + summary.downlink_bytes
-  const machineFeeByNode = new Map(
-    summary.machine_fees.map((fee) => [fee.node_id, fee.amortized_fee]),
-  )
 
   return (
     <div className="space-y-6">
@@ -273,7 +270,6 @@ export function PortalPage() {
                 node={node}
                 currency={summary.currency}
                 totalUserTraffic={totalUserTraffic}
-                fixedFee={machineFeeByNode.get(node.billing_machine_id) ?? 0}
                 onOpenSessions={() => {
                   setSessionsNodeFilter({ nodeId: node.node_id, nodeName: node.node_name })
                   setSessionsOpen(true)
