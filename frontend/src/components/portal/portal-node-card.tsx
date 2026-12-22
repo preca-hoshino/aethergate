@@ -12,13 +12,20 @@ export interface PortalNodeCardProps {
   node: PortalNodeUsage
   currency: string
   totalUserTraffic: number
+  fixedFee: number
   onOpenSessions: () => void
 }
 
 /**
  * Per-node usage card for the user portal matching NodeCard styling, without per-node URI copying.
  */
-export function PortalNodeCard({ node, currency, totalUserTraffic, onOpenSessions }: PortalNodeCardProps) {
+export function PortalNodeCard({
+  node,
+  currency,
+  totalUserTraffic,
+  fixedFee,
+  onOpenSessions,
+}: PortalNodeCardProps) {
   const { t } = useTranslation()
 
   const isLogical = Boolean(node.parent_node_id)
@@ -126,7 +133,11 @@ export function PortalNodeCard({ node, currency, totalUserTraffic, onOpenSession
           title={t('portal.sessions.nodeTitle', { name: node.node_name })}
           onClick={onOpenSessions}
         />
-        <div className="text-muted-foreground flex items-center gap-2 font-mono text-[11px] tabular-nums">
+        <div className="text-muted-foreground flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
+          <span className="text-foreground font-medium">
+            {formatCurrencyAmount(fixedFee)} {currency}/{t('nodes.form.perMonth')}
+          </span>
+          <span>·</span>
           <span>
             {formatCurrencyAmount(node.price_per_gb)} {currency}/GB
           </span>
