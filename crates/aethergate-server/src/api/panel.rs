@@ -494,6 +494,41 @@ fn calc_traffic_cost(uplink_bytes: i64, downlink_bytes: i64, price_per_gb: f64) 
     (total_bytes as f64 / BYTES_PER_GB) * price_per_gb
 }
 
+/// Validates a physical machine's monthly fixed fee (`>= 0` and finite).
+fn validate_fixed_fee_monthly(fee: f64) -> AppResult<f64> {
+    if !fee.is_finite() || fee < 0.0 {
+        return Err(AppError::BadRequest(
+            "fixed_fee_monthly must be a non-negative finite number".to_owned(),
+        ));
+    }
+    Ok(fee)
+}
+
+/// Splits a machine's monthly fee across its paying (traffic > 0) authorized users.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+fn calc_fixed_fee_share(fee_monthly: f64, payer_count: i64) -> f64 {
+    if !fee_monthly.is_finite() || fee_monthly <= 0.0 || payer_count <= 0 {
+        return 0.0;
+    }
+    fee_monthly / payer_count as f64
+}
+
+/// Per-machine fee share shown in the user portal.
+#[derive(Debug, Clone, Serialize)]
+pub struct PortalMachineFeeDto {
+    /// Physical machine node UUID.
+    pub node_id: Uuid,
+    /// Physical machine display name.
+    pub node_name: String,
+    /// Full monthly fee configured on the machine.
+    pub fixed_fee_monthly: f64,
+    /// Number of active (traffic > 0) users authorized to the machine.
+    pub payer_count: i64,
+    /// This user's amortized share of the machine fee.
+    pub amortized_fee: f64,
+}
+
 /// Summary node row returned by `GET /api/v1/nodes`.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct NodeSummaryDto {
@@ -541,6 +576,8 @@ pub struct NodeSummaryDto {
     pub month_downlink_bytes: i64,
     /// Per-GB price in billing currency.
     pub price_per_gb: f64,
+    /// Fixed monthly fee in billing currency (physical machines only).
+    pub fixed_fee_monthly: f64,
 }
 
 /// `GET /api/v1/nodes`
@@ -561,7 +598,8 @@ pub async fn list_nodes(
             COALESCE(ic.cnt, 0) AS inbound_count,
             COALESCE(mt.uplink_bytes, 0) AS month_uplink_bytes,
             COALESCE(mt.downlink_bytes, 0) AS month_downlink_bytes,
-            n.price_per_gb
+            n.price_per_gb,
+            n.fixed_fee_monthly
         FROM nodes n
         LEFT JOIN (
             SELECT node_id, COUNT(*)::bigint AS cnt
@@ -621,6 +659,8 @@ pub struct CreateNodeRequest {
     pub dns_route: Option<Value>,
     /// Optional per-GB price in billing currency (defaults to `0.0`).
     pub price_per_gb: Option<f64>,
+    /// Optional fixed monthly fee in billing currency (defaults to `0.0`).
+    pub fixed_fee_monthly: Option<f64>,
 }
 
 /// Default ISO region code when unspecified.
@@ -659,6 +699,16 @@ pub async fn create_node(
         .map(validate_price_per_gb)
         .transpose()?
         .unwrap_or(0.0);
+    let fixed_fee_monthly = req
+        .fixed_fee_monthly
+        .map(validate_fixed_fee_monthly)
+        .transpose()?
+        .unwrap_or(0.0);
+    if req.parent_node_id.is_some() && fixed_fee_monthly > 0.0 {
+        return Err(AppError::BadRequest(
+            "logical nodes cannot carry a fixed monthly fee".to_owned(),
+        ));
+    }
     let node_id = Uuid::new_v4();
     validate_node_parent_assignment(&state, node_id, req.parent_node_id).await?;
 
@@ -685,9 +735,9 @@ pub async fn create_node(
         r"
         INSERT INTO nodes (
             id, parent_node_id, name, host, region, location, tags,
-            hmac_secret_enc, tls_profile, outbounds, dns_route, price_per_gb
+            hmac_secret_enc, tls_profile, outbounds, dns_route, price_per_gb, fixed_fee_monthly
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         ",
     )
     .bind(node_id)
@@ -702,6 +752,7 @@ pub async fn create_node(
     .bind(outbounds_json)
     .bind(dns_route_json)
     .bind(price_per_gb)
+    .bind(fixed_fee_monthly)
     .execute(&state.db)
     .await?;
 
@@ -765,6 +816,8 @@ pub struct NodeDetailDto {
     pub inbounds: Vec<NodeInboundSpec>,
     /// Per-GB price in billing currency.
     pub price_per_gb: f64,
+    /// Fixed monthly fee in billing currency (physical machines only).
+    pub fixed_fee_monthly: f64,
 }
 
 /// Internal DB row for `GET /api/v1/nodes/{id}`.
@@ -800,6 +853,8 @@ struct NodeRecordRow {
     dns_route: Value,
     /// Per-GB price in billing currency.
     price_per_gb: f64,
+    /// Fixed monthly fee in billing currency.
+    fixed_fee_monthly: f64,
 }
 
 /// Stored inbound row.
@@ -831,7 +886,7 @@ pub async fn get_node_detail(
 ) -> AppResult<Json<NodeDetailDto>> {
     let node = sqlx::query_as::<_, NodeRecordRow>(
         r"
-        SELECT id, parent_node_id, name, host, region, location, status, hmac_secret_enc, tags, config_revision, user_revision, tls_profile, outbounds, dns_route, price_per_gb
+        SELECT id, parent_node_id, name, host, region, location, status, hmac_secret_enc, tags, config_revision, user_revision, tls_profile, outbounds, dns_route, price_per_gb, fixed_fee_monthly
         FROM nodes WHERE id = $1
         ",
     )
@@ -897,6 +952,7 @@ pub async fn get_node_detail(
         dns_route: node.dns_route,
         inbounds,
         price_per_gb: node.price_per_gb,
+        fixed_fee_monthly: node.fixed_fee_monthly,
     }))
 }
 
@@ -922,6 +978,8 @@ pub struct UpdateNodeRequest {
     pub dns_route: Option<Value>,
     /// Updated per-GB price in billing currency.
     pub price_per_gb: Option<f64>,
+    /// Updated fixed monthly fee in billing currency.
+    pub fixed_fee_monthly: Option<f64>,
 }
 
 /// `PATCH /api/v1/nodes/{id}`
@@ -955,6 +1013,10 @@ pub async fn update_node(
         .transpose()?;
     let normalized_location = req.location.map(|raw| raw.trim().to_owned());
     let validated_price = req.price_per_gb.map(validate_price_per_gb).transpose()?;
+    let validated_fixed_fee = req
+        .fixed_fee_monthly
+        .map(validate_fixed_fee_monthly)
+        .transpose()?;
 
     let (update_parent, next_parent) = match req.parent_node_id {
         TriStateParent::Unchanged => (false, old_parent),
@@ -965,6 +1027,14 @@ pub async fn update_node(
         }
     };
     let parent_changed = update_parent && next_parent != old_parent;
+    if next_parent.is_some()
+        && let Some(fee) = validated_fixed_fee
+        && fee > 0.0
+    {
+        return Err(AppError::BadRequest(
+            "logical nodes cannot carry a fixed monthly fee".to_owned(),
+        ));
+    }
 
     let tags_json = req
         .tags
@@ -987,6 +1057,7 @@ pub async fn update_node(
             dns_route = COALESCE($10, dns_route),
             config_revision = CASE WHEN $11 THEN config_revision + 1 ELSE config_revision END,
             price_per_gb = COALESCE($12, price_per_gb),
+            fixed_fee_monthly = CASE WHEN $14 THEN 0.0 ELSE COALESCE($13, fixed_fee_monthly) END,
             updated_at = NOW()
         WHERE id = $1
         ",
@@ -1003,6 +1074,8 @@ pub async fn update_node(
     .bind(req.dns_route)
     .bind(bump_cfg)
     .bind(validated_price)
+    .bind(validated_fixed_fee)
+    .bind(next_parent.is_some())
     .execute(&state.db)
     .await?;
 
@@ -3806,7 +3879,9 @@ pub struct UserMonthlyTrafficDto {
     pub peak_uplink_bps: i64,
     /// Peak downlink bps.
     pub peak_downlink_bps: i64,
-    /// Total monthly consumption cost across all nodes.
+    /// Amortized monthly fixed machine fee for this user.
+    pub fixed_fee: f64,
+    /// Total monthly consumption cost across all nodes (traffic + fixed fees).
     pub total_cost: f64,
     /// Billing currency code (`"CNY"`).
     pub currency: String,
@@ -3821,6 +3896,38 @@ pub async fn get_analytics_users(
     let stat_month = parse_stat_month(query.month.as_deref(), state.stats_tz)?;
     let rows = sqlx::query_as::<_, UserMonthlyTrafficDto>(
         r"
+        WITH all_grants AS (
+            SELECT user_id, node_id FROM user_node_grants
+            UNION
+            SELECT g.user_id, ngm.node_id
+            FROM user_node_group_grants g
+            JOIN node_group_members ngm ON ngm.group_id = g.group_id
+        ),
+        machine_grants AS (
+            SELECT DISTINCT ag.user_id, COALESCE(n.parent_node_id, n.id) AS machine_id
+            FROM all_grants ag
+            JOIN nodes n ON n.id = ag.node_id
+            JOIN users u ON u.id = ag.user_id AND u.account_type = 'user'
+        ),
+        active AS (
+            SELECT user_id FROM user_monthly_traffic
+            WHERE stat_month = $1 AND uplink_bytes + downlink_bytes > 0
+        ),
+        payer_counts AS (
+            SELECT mg.machine_id, COUNT(DISTINCT mg.user_id)::bigint AS cnt
+            FROM machine_grants mg
+            JOIN active a ON a.user_id = mg.user_id
+            GROUP BY mg.machine_id
+        ),
+        fees AS (
+            SELECT mg.user_id,
+                   COALESCE(SUM(n.fixed_fee_monthly / NULLIF(pc.cnt, 0)), 0.0)::double precision AS fixed_fee
+            FROM machine_grants mg
+            JOIN payer_counts pc ON pc.machine_id = mg.machine_id
+            JOIN nodes n ON n.id = mg.machine_id
+            JOIN active a ON a.user_id = mg.user_id
+            GROUP BY mg.user_id
+        )
         SELECT
             u.id AS user_id, u.display_name, u.email, u.avatar_url, u.proxy_username,
             (u.deleted_at IS NOT NULL) AS is_deleted,
@@ -3828,7 +3935,8 @@ pub async fn get_analytics_users(
             COALESCE(t.downlink_bytes, 0) AS downlink_bytes,
             COALESCE(t.peak_uplink_bps, 0) AS peak_uplink_bps,
             COALESCE(t.peak_downlink_bps, 0) AS peak_downlink_bps,
-            COALESCE(c.total_cost, 0.0)::double precision AS total_cost,
+            COALESCE(f.fixed_fee, 0.0)::double precision AS fixed_fee,
+            (COALESCE(c.total_cost, 0.0) + COALESCE(f.fixed_fee, 0.0))::double precision AS total_cost,
             $2::text AS currency
         FROM users u
         LEFT JOIN user_monthly_traffic t ON t.user_id = u.id AND t.stat_month = $1
@@ -3841,6 +3949,7 @@ pub async fn get_analytics_users(
             WHERE unm.stat_month = $1
             GROUP BY unm.user_id
         ) c ON c.user_id = u.id
+        LEFT JOIN fees f ON f.user_id = u.id
         WHERE u.account_type = 'user'
           AND (u.deleted_at IS NULL OR (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) > 0)
         ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC
@@ -4066,6 +4175,9 @@ pub struct DataBoardUserDto {
     pub peak_uplink_bps: i64,
     /// Monthly peak downlink rate in bytes/sec.
     pub peak_downlink_bps: i64,
+    /// Amortized monthly fixed machine fee for this user.
+    #[sqlx(default)]
+    pub fixed_fee: f64,
 }
 
 /// Node metadata and monthly totals for `GET /api/v1/analytics/data-board`.
@@ -4091,6 +4203,8 @@ pub struct DataBoardNodeDto {
     pub peak_downlink_bps: i64,
     /// Per-GB price in billing currency.
     pub price_per_gb: f64,
+    /// Monthly fixed fee of the physical machine covering this node.
+    pub fixed_fee_monthly: f64,
 }
 
 /// Sparse 3D hourly bucket `(bucket, user_id, node_id)` for `GET /api/v1/analytics/data-board`.
@@ -4137,6 +4251,51 @@ pub struct DataBoardTimeSeriesDto {
     pub points: Vec<DataBoardPointDto>,
 }
 
+/// Loads every user's amortized fixed machine fee for `stat_month`.
+async fn load_monthly_fixed_fees(
+    state: &AppState,
+    stat_month: NaiveDate,
+) -> AppResult<HashMap<Uuid, f64>> {
+    let rows = sqlx::query_as::<_, (Uuid, f64)>(
+        r"
+        WITH all_grants AS (
+            SELECT user_id, node_id FROM user_node_grants
+            UNION
+            SELECT g.user_id, ngm.node_id
+            FROM user_node_group_grants g
+            JOIN node_group_members ngm ON ngm.group_id = g.group_id
+        ),
+        machine_grants AS (
+            SELECT DISTINCT ag.user_id, COALESCE(n.parent_node_id, n.id) AS machine_id
+            FROM all_grants ag
+            JOIN nodes n ON n.id = ag.node_id
+            JOIN users u ON u.id = ag.user_id AND u.account_type = 'user'
+        ),
+        active AS (
+            SELECT user_id FROM user_monthly_traffic
+            WHERE stat_month = $1 AND uplink_bytes + downlink_bytes > 0
+        ),
+        payer_counts AS (
+            SELECT mg.machine_id, COUNT(DISTINCT mg.user_id)::bigint AS cnt
+            FROM machine_grants mg
+            JOIN active a ON a.user_id = mg.user_id
+            GROUP BY mg.machine_id
+        )
+        SELECT mg.user_id,
+               COALESCE(SUM(n.fixed_fee_monthly / NULLIF(pc.cnt, 0)), 0.0)::double precision AS fixed_fee
+        FROM machine_grants mg
+        JOIN payer_counts pc ON pc.machine_id = mg.machine_id
+        JOIN nodes n ON n.id = mg.machine_id
+        JOIN active a ON a.user_id = mg.user_id
+        GROUP BY mg.user_id
+        ",
+    )
+    .bind(stat_month)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Loads full-cluster data board series for administrators.
 async fn load_admin_data_board(
     state: &AppState,
@@ -4172,6 +4331,12 @@ async fn load_admin_data_board(
     .fetch_all(&state.db)
     .await?;
 
+    let fees = load_monthly_fixed_fees(state, stat_month).await?;
+    let mut users = users;
+    for user in &mut users {
+        user.fixed_fee = fees.get(&user.user_id).copied().unwrap_or(0.0);
+    }
+
     let nodes = sqlx::query_as::<_, DataBoardNodeDto>(
         r"
         SELECT
@@ -4184,8 +4349,10 @@ async fn load_admin_data_board(
             COALESCE(t.downlink_bytes, 0)::bigint AS total_downlink_bytes,
             COALESCE(t.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
             COALESCE(t.peak_downlink_bps, 0)::bigint AS peak_downlink_bps,
-            n.price_per_gb
+            n.price_per_gb,
+            COALESCE(pn.fixed_fee_monthly, n.fixed_fee_monthly) AS fixed_fee_monthly
         FROM nodes n
+        LEFT JOIN nodes pn ON pn.id = n.parent_node_id
         LEFT JOIN node_monthly_traffic t ON t.node_id = n.id AND t.stat_month = $1
         ORDER BY (COALESCE(t.uplink_bytes, 0) + COALESCE(t.downlink_bytes, 0)) DESC, n.name ASC
         ",
@@ -4223,6 +4390,33 @@ async fn load_admin_data_board(
     Ok((users, nodes, points))
 }
 
+/// Applies the self-scoped fixed-fee share after monthly totals are loaded.
+async fn apply_self_fixed_fee(
+    state: &AppState,
+    user_id: Uuid,
+    stat_month: NaiveDate,
+    users: &mut [DataBoardUserDto],
+) -> AppResult<()> {
+    let total_traffic = users.first().map_or(0, |u| {
+        u.total_uplink_bytes
+            .max(0)
+            .saturating_add(u.total_downlink_bytes.max(0))
+    });
+    let fixed_fee = if total_traffic > 0 {
+        load_portal_machine_fees(state, user_id, stat_month)
+            .await?
+            .iter()
+            .map(|fee| fee.amortized_fee)
+            .sum()
+    } else {
+        0.0
+    };
+    if let Some(user) = users.first_mut() {
+        user.fixed_fee = fixed_fee;
+    }
+    Ok(())
+}
+
 /// Loads strictly user-scoped data board series for a regular user.
 async fn load_self_data_board(
     state: &AppState,
@@ -4258,6 +4452,9 @@ async fn load_self_data_board(
     .fetch_all(&state.db)
     .await?;
 
+    let mut users = users;
+    apply_self_fixed_fee(state, user_id, stat_month, &mut users).await?;
+
     let nodes = sqlx::query_as::<_, DataBoardNodeDto>(
         r"
         SELECT
@@ -4270,8 +4467,10 @@ async fn load_self_data_board(
             COALESCE(unm.downlink_bytes, 0)::bigint AS total_downlink_bytes,
             COALESCE(unm.peak_uplink_bps, 0)::bigint AS peak_uplink_bps,
             COALESCE(unm.peak_downlink_bps, 0)::bigint AS peak_downlink_bps,
-            n.price_per_gb
+            n.price_per_gb,
+            COALESCE(pn.fixed_fee_monthly, n.fixed_fee_monthly) AS fixed_fee_monthly
         FROM nodes n
+        LEFT JOIN nodes pn ON pn.id = n.parent_node_id
         LEFT JOIN user_node_monthly_traffic unm
             ON unm.node_id = n.id AND unm.user_id = $1 AND unm.stat_month = $2
         WHERE n.id IN (
@@ -4435,8 +4634,14 @@ pub struct PortalSummaryDto {
     pub subscription_url: String,
     /// Billing currency code (`"CNY"`).
     pub currency: &'static str,
-    /// Total monthly consumption cost across all granted nodes.
+    /// Total monthly traffic cost across all granted nodes (excludes fixed fees).
+    pub traffic_cost: f64,
+    /// Total monthly amortized fixed machine fees for this user.
+    pub fixed_fee: f64,
+    /// Total monthly consumption cost (traffic + fixed fees).
     pub total_cost: f64,
+    /// Per-machine fixed-fee breakdown for this user.
+    pub machine_fees: Vec<PortalMachineFeeDto>,
     /// Per-node monthly breakdown for this user.
     pub node_usage: Vec<PortalNodeUsageDto>,
 }
@@ -4472,6 +4677,12 @@ pub struct PortalNodeUsageDto {
     pub active_connections: i64,
     /// Per-GB price in billing currency.
     pub price_per_gb: f64,
+    /// Physical machine UUID whose monthly fee covers this path.
+    pub billing_machine_id: Uuid,
+    /// Physical machine display name whose monthly fee covers this path.
+    pub billing_machine_name: String,
+    /// Full monthly fee configured on the billing machine.
+    pub fixed_fee_monthly: f64,
 }
 
 /// Account limits and live session totals loaded for the user portal.
@@ -4552,7 +4763,10 @@ async fn load_portal_node_usage(
             COALESCE(unm.peak_downlink_bps, 0) AS peak_downlink_bps,
             COALESCE(ns.active_devices, 0) AS active_devices,
             COALESCE(ns.active_connections, 0) AS active_connections,
-            n.price_per_gb
+            n.price_per_gb,
+            COALESCE(pn.id, n.id) AS billing_machine_id,
+            COALESCE(pn.name, n.name) AS billing_machine_name,
+            COALESCE(pn.fixed_fee_monthly, n.fixed_fee_monthly) AS fixed_fee_monthly
         FROM nodes n
         LEFT JOIN nodes pn ON pn.id = n.parent_node_id
         LEFT JOIN user_node_monthly_traffic unm
@@ -4587,6 +4801,86 @@ async fn load_portal_node_usage(
     Ok(rows)
 }
 
+/// Raw machine-fee row before the per-user share is calculated.
+#[derive(Debug, sqlx::FromRow)]
+struct PortalMachineFeeRow {
+    /// Physical machine UUID.
+    node_id: Uuid,
+    /// Physical machine name.
+    node_name: String,
+    /// Full monthly fee.
+    fixed_fee_monthly: f64,
+    /// Number of active authorized payers.
+    payer_count: i64,
+}
+
+/// Loads every physical machine authorized to `user_id` and the current payer count.
+async fn load_portal_machine_fees(
+    state: &AppState,
+    user_id: Uuid,
+    stat_month: NaiveDate,
+) -> AppResult<Vec<PortalMachineFeeDto>> {
+    let rows = sqlx::query_as::<_, PortalMachineFeeRow>(
+        r"
+        WITH all_grants AS (
+            SELECT user_id, node_id FROM user_node_grants
+            UNION
+            SELECT g.user_id, ngm.node_id
+            FROM user_node_group_grants g
+            JOIN node_group_members ngm ON ngm.group_id = g.group_id
+        ),
+        my_grants AS (
+            SELECT node_id FROM user_node_grants WHERE user_id = $2
+            UNION
+            SELECT ngm.node_id
+            FROM user_node_group_grants g
+            JOIN node_group_members ngm ON ngm.group_id = g.group_id
+            WHERE g.user_id = $2
+        ),
+        my_machines AS (
+            SELECT DISTINCT COALESCE(n.parent_node_id, n.id) AS machine_id
+            FROM my_grants g
+            JOIN nodes n ON n.id = g.node_id
+        ),
+        active AS (
+            SELECT user_id FROM user_monthly_traffic
+            WHERE stat_month = $1 AND uplink_bytes + downlink_bytes > 0
+        ),
+        counts AS (
+            SELECT COALESCE(n.parent_node_id, n.id) AS machine_id,
+                   COUNT(DISTINCT ag.user_id)::bigint AS payer_count
+            FROM all_grants ag
+            JOIN nodes n ON n.id = ag.node_id
+            JOIN active a ON a.user_id = ag.user_id
+            JOIN users u ON u.id = ag.user_id AND u.account_type = 'user'
+            GROUP BY 1
+        )
+        SELECT n.id AS node_id, n.name AS node_name, n.fixed_fee_monthly,
+               COALESCE(c.payer_count, 0)::bigint AS payer_count
+        FROM my_machines m
+        JOIN nodes n ON n.id = m.machine_id
+        LEFT JOIN counts c ON c.machine_id = m.machine_id
+        WHERE n.fixed_fee_monthly > 0
+        ORDER BY n.name ASC
+        ",
+    )
+    .bind(stat_month)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| PortalMachineFeeDto {
+            amortized_fee: calc_fixed_fee_share(row.fixed_fee_monthly, row.payer_count),
+            node_id: row.node_id,
+            node_name: row.node_name,
+            fixed_fee_monthly: row.fixed_fee_monthly,
+            payer_count: row.payer_count,
+        })
+        .collect())
+}
+
 /// `GET /api/v1/portal/summary`
 pub async fn get_portal_summary(
     State(state): State<AppState>,
@@ -4615,10 +4909,18 @@ pub async fn get_portal_summary(
         .unwrap_or((0, 0, 0, 0));
 
     let node_usage = load_portal_node_usage(&state, user.id, stat_month).await?;
-    let total_cost: f64 = node_usage
+    let traffic_cost: f64 = node_usage
         .iter()
         .map(|node| calc_traffic_cost(node.uplink_bytes, node.downlink_bytes, node.price_per_gb))
         .sum();
+    let has_traffic = uplink_bytes.max(0).saturating_add(downlink_bytes.max(0)) > 0;
+    let machine_fees = if has_traffic && snapshot.account_type == "user" {
+        load_portal_machine_fees(&state, user.id, stat_month).await?
+    } else {
+        Vec::new()
+    };
+    let fixed_fee: f64 = machine_fees.iter().map(|fee| fee.amortized_fee).sum();
+    let total_cost = traffic_cost + fixed_fee;
     let subscription_url =
         format_subscription_url(&state.config.server.public_base_url, &user.sub_token);
 
@@ -4637,7 +4939,10 @@ pub async fn get_portal_summary(
         peak_downlink_bps,
         subscription_url,
         currency: DEFAULT_BILLING_CURRENCY,
+        traffic_cost,
+        fixed_fee,
         total_cost,
+        machine_fees,
         node_usage,
     }))
 }
@@ -5236,5 +5541,25 @@ mod tests {
         // Zero price or negative traffic yields zero cost
         assert_eq!(calc_traffic_cost(1_000_000_000, 500_000_000, 0.0), 0.0);
         assert_eq!(calc_traffic_cost(-100, -200, 1.5), 0.0);
+    }
+
+    #[test]
+    fn fixed_fee_validation_and_amortization_work() {
+        assert!(validate_fixed_fee_monthly(0.0).is_ok());
+        assert!(validate_fixed_fee_monthly(19.8).is_ok());
+        assert!(validate_fixed_fee_monthly(40.0).is_ok());
+        assert!(validate_fixed_fee_monthly(-0.01).is_err());
+        assert!(validate_fixed_fee_monthly(f64::NAN).is_err());
+        assert!(validate_fixed_fee_monthly(f64::INFINITY).is_err());
+
+        // 40 CNY across 21 payers = 1.9047619 CNY each.
+        let share = calc_fixed_fee_share(40.0, 21);
+        assert!((share - 1.904_761_904_761_904_8).abs() < 1e-12);
+
+        // Zero fee, zero payers, or invalid inputs never produce a share.
+        assert_eq!(calc_fixed_fee_share(0.0, 21), 0.0);
+        assert_eq!(calc_fixed_fee_share(40.0, 0), 0.0);
+        assert_eq!(calc_fixed_fee_share(-1.0, 21), 0.0);
+        assert_eq!(calc_fixed_fee_share(f64::NAN, 21), 0.0);
     }
 }

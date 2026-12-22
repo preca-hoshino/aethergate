@@ -45,6 +45,7 @@ export interface NodeBasicEditable {
   location: string
   parent_node_id: string | null
   price_per_gb: number
+  fixed_fee_monthly: number
 }
 
 interface BootstrapResult {
@@ -73,6 +74,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
   const [location, setLocation] = useState('')
   const [parentNodeId, setParentNodeId] = useState<string>('physical')
   const [pricePerGb, setPricePerGb] = useState('0')
+  const [fixedFeeMonthly, setFixedFeeMonthly] = useState('0')
   const [bootstrap, setBootstrap] = useState<BootstrapResult | null>(null)
 
   useEffect(() => {
@@ -89,6 +91,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
       setLocation(node.location)
       setParentNodeId(node.parent_node_id ?? 'physical')
       setPricePerGb(String(node.price_per_gb))
+      setFixedFeeMonthly(String(node.fixed_fee_monthly))
     } else {
       setName('')
       setHost('')
@@ -96,6 +99,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
       setLocation('')
       setParentNodeId('physical')
       setPricePerGb('0')
+      setFixedFeeMonthly('0')
     }
   }, [open, node])
 
@@ -120,6 +124,9 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
 
   const parsedPrice = Number(pricePerGb.trim() === '' ? '0' : pricePerGb)
   const priceValid = Number.isFinite(parsedPrice) && parsedPrice >= 0
+  const parsedFixedFee = Number(fixedFeeMonthly.trim() === '' ? '0' : fixedFeeMonthly)
+  const fixedFeeValid = Number.isFinite(parsedFixedFee) && parsedFixedFee >= 0
+  const isLogical = parentNodeId !== 'physical'
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -130,6 +137,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
         price_per_gb: parsedPrice,
+        fixed_fee_monthly: parentNodeId === 'physical' ? parsedFixedFee : 0,
       }),
     onSuccess: (res) => {
       setBootstrap(res)
@@ -152,6 +160,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
         location: location.trim(),
         parent_node_id: parentNodeId === 'physical' ? null : parentNodeId,
         price_per_gb: parsedPrice,
+        fixed_fee_monthly: parentNodeId === 'physical' ? parsedFixedFee : 0,
       })
     },
     onSuccess: () => {
@@ -170,7 +179,7 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
 
   const isPending = createMutation.isPending || updateMutation.isPending
   const regionValid = isValidRegionCode(normalizedRegion) && normalizedRegion !== 'XX'
-  const canSubmit = !isPending && Boolean(name.trim()) && Boolean(host.trim()) && regionValid && priceValid
+  const canSubmit = !isPending && Boolean(name.trim()) && Boolean(host.trim()) && regionValid && priceValid && fixedFeeValid
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -344,6 +353,33 @@ export function NodeBasicDialog({ open, onOpenChange, node = null, allNodes }: N
                 className="font-mono"
               />
               <p className="text-muted-foreground text-xs">{t('nodes.form.pricePerGbHint')}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="flex items-center gap-1.5">
+                <span>{t('nodes.form.fixedFeeMonthly')}</span>
+                <span className="text-muted-foreground inline-flex items-center gap-1 text-xs font-normal">
+                  (<CurrencyCode flagClassName="text-xs" /> / {t('nodes.form.perMonth')})
+                </span>
+              </Label>
+              <Input
+                type="number"
+                min="0"
+                step="0.01"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={fixedFeeMonthly}
+                disabled={isLogical}
+                onChange={(e) => {
+                  setFixedFeeMonthly(e.target.value)
+                }}
+                className="font-mono"
+              />
+              <p className="text-muted-foreground text-xs">
+                {isLogical
+                  ? t('nodes.form.fixedFeeLogicalHint')
+                  : t('nodes.form.fixedFeeMonthlyHint')}
+              </p>
             </div>
           </div>
         )}

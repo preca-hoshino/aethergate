@@ -245,6 +245,11 @@ export function NodeCard({
             <CurrencyCode flagClassName="text-xs" />
             <span>{formatCurrencyAmount(node.price_per_gb)}/GB</span>
           </Badge>
+          {node.fixed_fee_monthly > 0 && (
+            <Badge variant="outline" className="h-6 gap-1 px-2 font-mono text-[11px] font-normal">
+              <span>{formatCurrencyAmount(node.fixed_fee_monthly)}/{t('nodes.form.perMonth')}</span>
+            </Badge>
+          )}
         </div>
 
         <Button asChild variant="outline" size="sm" className="h-7 px-2.5 text-xs">

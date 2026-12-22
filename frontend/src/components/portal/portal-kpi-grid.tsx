@@ -201,7 +201,12 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
             />
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground text-xs">{t('portal.kpi.costHint')}</span>
+            <span className="text-muted-foreground text-xs tabular-nums">
+              {t('portal.kpi.costBreakdown', {
+                traffic: formatCurrencyAmount(summary.traffic_cost),
+                rent: formatCurrencyAmount(summary.fixed_fee),
+              })}
+            </span>
             <Button
               asChild
               variant="ghost"

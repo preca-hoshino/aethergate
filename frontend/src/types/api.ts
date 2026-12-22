@@ -46,6 +46,7 @@ export interface NodeSummary {
   month_uplink_bytes: number
   month_downlink_bytes: number
   price_per_gb: number
+  fixed_fee_monthly: number
 }
 
 export interface NodeSessionRow {
@@ -104,6 +105,7 @@ export interface NodeDetail {
   dns_route: Record<string, unknown>
   inbounds: NodeInboundSpec[]
   price_per_gb: number
+  fixed_fee_monthly: number
 }
 
 export interface NodeGroupMemberSummary {
@@ -201,6 +203,7 @@ export interface UserMonthlyTraffic {
   downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  fixed_fee: number
   total_cost: number
   currency: string
 }
@@ -273,6 +276,7 @@ export interface DataBoardUser {
   total_downlink_bytes: number
   peak_uplink_bps: number
   peak_downlink_bps: number
+  fixed_fee: number
 }
 
 export interface DataBoardNode {
@@ -286,6 +290,7 @@ export interface DataBoardNode {
   peak_uplink_bps: number
   peak_downlink_bps: number
   price_per_gb: number
+  fixed_fee_monthly: number
 }
 
 export interface DataBoardPoint {
@@ -337,6 +342,9 @@ export interface PortalNodeUsage {
   active_devices: number
   active_connections: number
   price_per_gb: number
+  billing_machine_id: string
+  billing_machine_name: string
+  fixed_fee_monthly: number
 }
 
 export interface PortalSummary {
@@ -354,8 +362,19 @@ export interface PortalSummary {
   peak_downlink_bps: number
   subscription_url: string
   currency: string
+  traffic_cost: number
+  fixed_fee: number
   total_cost: number
+  machine_fees: PortalMachineFee[]
   node_usage: PortalNodeUsage[]
+}
+
+export interface PortalMachineFee {
+  node_id: string
+  node_name: string
+  fixed_fee_monthly: number
+  payer_count: number
+  amortized_fee: number
 }
 
 export interface PortalSubscriptionLink {

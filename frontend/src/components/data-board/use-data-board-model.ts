@@ -238,6 +238,14 @@ export function useDataBoardModel({
       }
     }
 
+    if (!isNodeFiltered) {
+      for (const u of data?.users ?? []) {
+        if (selectedUserIds.has(u.user_id)) {
+          summaryCostTotal += u.fixed_fee
+        }
+      }
+    }
+
     return {
       userAgg,
       nodeAgg,
@@ -254,6 +262,7 @@ export function useDataBoardModel({
     direction,
     effectiveSeriesBy,
     nodePriceMap,
+    isNodeFiltered,
   ])
 
   const userItems = useMemo<SelectableEntity[]>(() => {
@@ -265,7 +274,8 @@ export function useDataBoardModel({
       const peakBps = isNodeFiltered
         ? (agg?.peakBps ?? 0)
         : (agg?.peakBps ?? pickEntityFallbackPeak(u.peak_uplink_bps, u.peak_downlink_bps, direction))
-      const cost = agg?.cost ?? 0
+      const cost =
+        (agg?.cost ?? 0) + (isNodeFiltered ? 0 : u.fixed_fee)
       const email = u.email?.trim()
 
       return {
