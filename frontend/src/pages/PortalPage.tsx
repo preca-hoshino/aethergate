@@ -4,14 +4,13 @@ import { Clock, GitBranch, Laptop, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { currentStatMonth, formatCurrencyAmount } from '@/lib/formatters'
+import { currentStatMonth } from '@/lib/formatters'
 import type { AuthUser, PortalNodeUsage, PortalSummary, UserSessionRow } from '@/types/api'
 import { NodeSummaryCell, UserSummaryCell } from '@/components/entity-summary-cell'
 import { LiveSessionsDialog, type LiveSessionEntry } from '@/components/live-sessions-dialog'
 import { PortalKpiGrid } from '@/components/portal/portal-kpi-grid'
 import { PortalNodeCard } from '@/components/portal/portal-node-card'
 import { PortalSubscriptionHub } from '@/components/portal/portal-subscription-hub'
-import { Badge } from '@/components/ui/badge'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -206,28 +205,6 @@ export function PortalPage() {
           setSessionsOpen(true)
         }}
       />
-
-      {summary.machine_fees.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground text-xs">
-            {t('portal.kpi.machineFees')}:
-          </span>
-          {summary.machine_fees.map((fee) => (
-            <Badge
-              key={fee.node_id}
-              variant="outline"
-              className="font-mono text-[11px] font-normal tabular-nums"
-            >
-              {t('portal.kpi.machineFeeShare', {
-                name: fee.node_name,
-                fee: formatCurrencyAmount(fee.fixed_fee_monthly),
-                count: fee.payer_count,
-                share: formatCurrencyAmount(fee.amortized_fee),
-              })}
-            </Badge>
-          ))}
-        </div>
-      )}
 
       <PortalSubscriptionHub
         subscriptionUrl={summary.subscription_url}
