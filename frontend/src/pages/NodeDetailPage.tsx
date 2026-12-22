@@ -303,7 +303,9 @@ function serializeOutbound(ob: CustomOutboundItem): Record<string, unknown> {
         ...(ob.alpn?.length ? { alpn: ob.alpn } : {}),
       }
     case 'shadowsocks': {
-      const { server_name: _sni, insecure: _insecure, ...plainBase } = relayBase
+      const plainBase = { ...relayBase }
+      delete plainBase.server_name
+      delete plainBase.insecure
       return {
         ...plainBase,
         method: ob.method?.trim() || '2022-blake3-aes-128-gcm',

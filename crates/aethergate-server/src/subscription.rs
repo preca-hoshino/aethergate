@@ -548,6 +548,7 @@ const fn mihomo_reality_pqc_line(pqc_enabled: bool) -> &'static str {
 }
 
 /// Appends one Mihomo proxy YAML entry and returns `(node_name, proxy_name)` when valid.
+#[allow(clippy::too_many_lines)]
 fn append_mihomo_proxy_entry(
     out: &mut String,
     row: &AuthorizedInboundRow,
