@@ -1,6 +1,8 @@
 //! Shared protocol models for the 4 initial `sing-box` inbound protocols and node TLS profile.
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Supported proxy protocols in Phase 1 (single-node 4-protocol architecture).
@@ -15,6 +17,8 @@ pub enum ProtocolType {
     Tuic,
     /// `AnyTLS` over TCP/TLS (`sing-box` >= 1.12.0).
     Anytls,
+    /// Shadowsocks 2022 (`2022-blake3-*`) over TCP/UDP.
+    Shadowsocks,
 }
 
 impl ProtocolType {
@@ -22,7 +26,7 @@ impl ProtocolType {
     #[must_use]
     pub const fn transport_layer(self) -> TransportLayer {
         match self {
-            Self::VlessReality | Self::Anytls => TransportLayer::Tcp,
+            Self::VlessReality | Self::Anytls | Self::Shadowsocks => TransportLayer::Tcp,
             Self::Hysteria2 | Self::Tuic => TransportLayer::Udp,
         }
     }
@@ -35,8 +39,44 @@ impl ProtocolType {
             Self::Hysteria2 => "hysteria2",
             Self::Tuic => "tuic",
             Self::Anytls => "anytls",
+            Self::Shadowsocks => "shadowsocks",
         }
     }
+}
+
+/// Supported Shadowsocks 2022 cipher methods.
+pub const SS2022_METHODS: &[&str] = &[
+    "2022-blake3-aes-128-gcm",
+    "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+];
+
+/// Returns the PSK length in bytes required by a Shadowsocks 2022 method.
+#[must_use]
+pub fn ss2022_key_len(method: &str) -> usize {
+    if method.contains("aes-128") { 16 } else { 32 }
+}
+
+/// Derives a stable per-user Shadowsocks 2022 PSK from a panel user's proxy password.
+#[must_use]
+pub fn derive_ss2022_user_psk(proxy_password: &str, method: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"aethergate:ss2022:");
+    hasher.update(proxy_password.as_bytes());
+    hasher.update(b":");
+    hasher.update(method.as_bytes());
+    let digest = hasher.finalize();
+    let len = ss2022_key_len(method);
+    base64::engine::general_purpose::STANDARD.encode(&digest[..len])
+}
+
+/// Builds the client-side Shadowsocks 2022 password (`serverPSK:userPSK`).
+#[must_use]
+pub fn ss2022_client_password(server_psk: &str, proxy_password: &str, method: &str) -> String {
+    format!(
+        "{server_psk}:{}",
+        derive_ss2022_user_psk(proxy_password, method)
+    )
 }
 
 /// Transport layer used for same-node port collision validation.
@@ -129,6 +169,13 @@ pub enum InboundProtocolConfig {
         /// Optional padding scheme lines; empty uses `sing-box` server default.
         padding_scheme: Vec<String>,
     },
+    /// Shadowsocks 2022 parameters.
+    Shadowsocks {
+        /// Cipher method (`2022-blake3-aes-128-gcm`, `2022-blake3-aes-256-gcm`, or `2022-blake3-chacha20-poly1305`).
+        method: String,
+        /// Server pre-shared key (base64); clients combine it with their per-user PSK.
+        server_psk: String,
+    },
 }
 
 impl InboundProtocolConfig {
@@ -140,6 +187,7 @@ impl InboundProtocolConfig {
             Self::Hysteria2 { .. } => ProtocolType::Hysteria2,
             Self::Tuic { .. } => ProtocolType::Tuic,
             Self::Anytls { .. } => ProtocolType::Anytls,
+            Self::Shadowsocks { .. } => ProtocolType::Shadowsocks,
         }
     }
 }
@@ -318,6 +366,27 @@ pub enum OutboundSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routing_mark: Option<u32>,
     },
+    /// Upstream Shadowsocks 2022 relay outbound.
+    Shadowsocks {
+        /// Outbound tag (e.g. `"de-ss2022"`).
+        tag: String,
+        /// Upstream server host/IP.
+        server: String,
+        /// Upstream server port.
+        server_port: u16,
+        /// Cipher method (`2022-blake3-*`).
+        method: String,
+        /// Per-user PSK (base64); combined with `server_psk` when compiling.
+        password: String,
+        /// Server pre-shared key (base64).
+        server_psk: String,
+        /// Optional network interface name (`"wan"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bind_interface: Option<String>,
+        /// Optional Linux routing mark (`262144` == `0x40000`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_mark: Option<u32>,
+    },
 }
 
 impl OutboundSpec {
@@ -329,7 +398,8 @@ impl OutboundSpec {
             | Self::Vless { tag, .. }
             | Self::Hysteria2 { tag, .. }
             | Self::Tuic { tag, .. }
-            | Self::Anytls { tag, .. } => tag,
+            | Self::Anytls { tag, .. }
+            | Self::Shadowsocks { tag, .. } => tag,
         }
     }
 }

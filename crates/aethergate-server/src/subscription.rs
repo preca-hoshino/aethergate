@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use aethergate_protocol::{InboundProtocolConfig, ProtocolType, TlsProfile};
+use aethergate_protocol::{
+    InboundProtocolConfig, ProtocolType, TlsProfile, ss2022_client_password,
+};
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -314,11 +316,17 @@ pub fn render_inbound_uri(
             short_ids,
             flow,
             fingerprint,
+            alpn,
             ..
         } => {
             let sid = short_ids.first().map_or("", String::as_str);
+            let alpn_param = if alpn.is_empty() {
+                String::new()
+            } else {
+                format!("&alpn={}", urlencoding::encode(&alpn.join(",")))
+            };
             let uri = format!(
-                "vless://{proxy_uuid}@{host}:{port}?encryption=none&security=reality&sni={}&fp={}&pbk={}&sid={}&type=tcp&flow={}#{label}",
+                "vless://{proxy_uuid}@{host}:{port}?encryption=none&security=reality&sni={}&fp={}&pbk={}&sid={}&type=tcp&flow={}{alpn_param}#{label}",
                 urlencoding::encode(&server_name),
                 urlencoding::encode(&fingerprint),
                 urlencoding::encode(&public_key),
@@ -376,6 +384,13 @@ pub fn render_inbound_uri(
             );
             Some((ProtocolType::Anytls, uri))
         }
+        InboundProtocolConfig::Shadowsocks { method, server_psk } => {
+            let password = ss2022_client_password(&server_psk, proxy_password, &method);
+            let userinfo = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(format!("{method}:{password}"));
+            let uri = format!("ss://{userinfo}@{host}:{port}#{label}");
+            Some((ProtocolType::Shadowsocks, uri))
+        }
     }
 }
 
@@ -417,25 +432,37 @@ fn render_singbox_outbound(
             short_ids,
             flow,
             fingerprint,
+            alpn,
+            max_time_difference,
             ..
-        } => Some(json!({
-            "type": "vless",
-            "tag": tag,
-            "server": row.host,
-            "server_port": row.listen_port,
-            "uuid": proxy_uuid,
-            "flow": flow,
-            "tls": {
+        } => {
+            let mut reality = json!({
+                "enabled": true,
+                "public_key": public_key,
+                "short_id": short_ids.first().cloned().unwrap_or_default()
+            });
+            if let Some(mtd) = max_time_difference.filter(|s| !s.is_empty()) {
+                reality["max_time_difference"] = json!(mtd);
+            }
+            let mut tls = json!({
                 "enabled": true,
                 "server_name": server_name,
                 "utls": { "enabled": true, "fingerprint": fingerprint },
-                "reality": {
-                    "enabled": true,
-                    "public_key": public_key,
-                    "short_id": short_ids.first().cloned().unwrap_or_default()
-                }
+                "reality": reality
+            });
+            if !alpn.is_empty() {
+                tls["alpn"] = json!(alpn);
             }
-        })),
+            Some(json!({
+                "type": "vless",
+                "tag": tag,
+                "server": row.host,
+                "server_port": row.listen_port,
+                "uuid": proxy_uuid,
+                "flow": flow,
+                "tls": tls
+            }))
+        }
         InboundProtocolConfig::Hysteria2 { obfs, .. } => {
             let mut obj = serde_json::Map::new();
             obj.insert("type".to_owned(), json!("hysteria2"));
@@ -475,6 +502,14 @@ fn render_singbox_outbound(
             "server_port": row.listen_port,
             "password": proxy_password,
             "tls": singbox_outbound_tls(&tls, None)
+        })),
+        InboundProtocolConfig::Shadowsocks { method, server_psk } => Some(json!({
+            "type": "shadowsocks",
+            "tag": tag,
+            "server": row.host,
+            "server_port": row.listen_port,
+            "method": method,
+            "password": ss2022_client_password(&server_psk, proxy_password, &method),
         })),
     }
 }
@@ -537,6 +572,9 @@ fn append_mihomo_proxy_entry(
         InboundProtocolConfig::Hysteria2 { .. } => format!("Hysteria2 ({display_name})"),
         InboundProtocolConfig::Tuic { .. } => format!("TUIC ({display_name})"),
         InboundProtocolConfig::Anytls { .. } => format!("AnyTLS ({display_name})"),
+        InboundProtocolConfig::Shadowsocks { .. } => {
+            format!("Shadowsocks 2022 ({display_name})")
+        }
     };
 
     match cfg {
@@ -546,6 +584,7 @@ fn append_mihomo_proxy_entry(
             short_ids,
             flow,
             fingerprint,
+            alpn,
             ..
         } => {
             let sid = short_ids.first().map_or("", String::as_str);
@@ -562,6 +601,9 @@ fn append_mihomo_proxy_entry(
                 public_key,
                 sid,
             );
+            if !alpn.is_empty() {
+                let _ = writeln!(out, "    alpn: [{}]", alpn.join(", "));
+            }
         }
         InboundProtocolConfig::Hysteria2 { obfs, .. } => {
             let _ = writeln!(
@@ -617,6 +659,18 @@ fn append_mihomo_proxy_entry(
                 row.listen_port,
                 yaml_quote(proxy_password),
                 sni,
+            );
+        }
+        InboundProtocolConfig::Shadowsocks { method, server_psk } => {
+            let password = ss2022_client_password(&server_psk, proxy_password, &method);
+            let _ = writeln!(
+                out,
+                "  - name: {}\n    type: ss\n    server: {}\n    port: {}\n    cipher: {}\n    password: {}\n    udp: true\n",
+                yaml_quote(&proxy_name),
+                row.host,
+                row.listen_port,
+                method,
+                yaml_quote(&password),
             );
         }
     }
@@ -1046,6 +1100,70 @@ mod tests {
                 .as_ref()
                 .is_some_and(|(p, u)| *p == ProtocolType::Anytls && u.starts_with("anytls://"))
         );
+    }
+
+    #[test]
+    fn renders_shadowsocks2022_uri_singbox_and_mihomo() {
+        let method = "2022-blake3-aes-128-gcm";
+        let server_psk = "AAAAAAAAAAAAAAAAAAAAAA==";
+        let row = AuthorizedInboundRow {
+            node_id: Uuid::nil(),
+            node_name: "Tokyo-01".to_owned(),
+            host: "198.51.100.1".to_owned(),
+            region: "JP".to_owned(),
+            location: "Tokyo".to_owned(),
+            tls_profile_json: json!({
+                "mode": "self_signed",
+                "server_name": "edge.example.com",
+                "cert_path": "/tmp/cert.pem",
+                "key_path": "/tmp/key.pem"
+            }),
+            tag: "in-ss-50009".to_owned(),
+            listen_port: 50009,
+            port_range: None,
+            protocol_config_json: serde_json::to_value(InboundProtocolConfig::Shadowsocks {
+                method: method.to_owned(),
+                server_psk: server_psk.to_owned(),
+            })
+            .unwrap_or(Value::Null),
+        };
+        let client_password = ss2022_client_password(server_psk, "pw", method);
+
+        let uri = render_inbound_uri(&row, Uuid::nil(), "pw");
+        assert!(uri.as_ref().is_some_and(|(p, u)| {
+            *p == ProtocolType::Shadowsocks
+                && u.starts_with("ss://")
+                && u.contains("@198.51.100.1:50009#")
+        }));
+        if let Some((_, uri)) = uri {
+            let encoded = uri
+                .trim_start_matches("ss://")
+                .split('@')
+                .next()
+                .unwrap_or_default();
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .unwrap_or_default();
+            assert_eq!(
+                String::from_utf8_lossy(&decoded),
+                format!("{method}:{client_password}")
+            );
+        }
+
+        let outbound = render_singbox_outbound(&row, Uuid::nil(), "pw").unwrap_or(Value::Null);
+        assert_eq!(outbound["type"], "shadowsocks");
+        assert_eq!(outbound["method"], method);
+        assert_eq!(outbound["password"], client_password);
+
+        let yaml = render_mihomo_yaml(
+            std::slice::from_ref(&row),
+            Uuid::nil(),
+            "pw",
+            &MihomoTemplateSettings::default(),
+        );
+        assert!(yaml.contains("type: ss"));
+        assert!(yaml.contains(&format!("cipher: {method}")));
+        assert!(yaml.contains(&format!("password: \"{client_password}\"")));
     }
 
     #[test]

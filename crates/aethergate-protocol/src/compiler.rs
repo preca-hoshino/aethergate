@@ -9,7 +9,8 @@ use thiserror::Error;
 
 use crate::protocol::{
     AuthorizedUserCredential, DnsRouteProfile, InboundProtocolConfig, NodeInboundSpec,
-    NodeTemplate, OutboundSpec, TlsProfile, TransportLayer,
+    NodeTemplate, OutboundSpec, TlsProfile, TransportLayer, derive_ss2022_user_psk,
+    ss2022_client_password,
 };
 
 /// Errors produced during port validation or `sing-box` JSON compilation.
@@ -678,6 +679,35 @@ fn compile_anytls_outbound(spec: &OutboundSpec) -> Value {
     Value::Object(m)
 }
 
+/// Compiles a Shadowsocks 2022 relay outbound object.
+fn compile_shadowsocks_outbound(spec: &OutboundSpec) -> Value {
+    let OutboundSpec::Shadowsocks {
+        tag,
+        server,
+        server_port,
+        method,
+        password,
+        server_psk,
+        bind_interface,
+        routing_mark,
+    } = spec
+    else {
+        return json!({});
+    };
+    let mut m = serde_json::Map::new();
+    m.insert("type".to_string(), json!("shadowsocks"));
+    m.insert("tag".to_string(), json!(tag));
+    m.insert("server".to_string(), json!(server));
+    m.insert("server_port".to_string(), json!(server_port));
+    m.insert("method".to_string(), json!(method));
+    m.insert(
+        "password".to_string(),
+        json!(ss2022_client_password(server_psk, password, method)),
+    );
+    apply_dialer_options(&mut m, bind_interface.as_deref(), *routing_mark);
+    Value::Object(m)
+}
+
 /// Compiles a single custom [`OutboundSpec`] into a `sing-box` outbound JSON value.
 fn compile_single_outbound(spec: &OutboundSpec) -> Value {
     match spec {
@@ -690,6 +720,7 @@ fn compile_single_outbound(spec: &OutboundSpec) -> Value {
         OutboundSpec::Hysteria2 { .. } => compile_hysteria2_outbound(spec),
         OutboundSpec::Tuic { .. } => compile_tuic_outbound(spec),
         OutboundSpec::Anytls { .. } => compile_anytls_outbound(spec),
+        OutboundSpec::Shadowsocks { .. } => compile_shadowsocks_outbound(spec),
     }
 }
 
@@ -750,6 +781,7 @@ fn compile_single_inbound(
         InboundProtocolConfig::Anytls { .. } => {
             compile_anytls(inbound, tls, cert_path, key_path, users)
         }
+        InboundProtocolConfig::Shadowsocks { .. } => compile_shadowsocks(inbound, users),
     }
 }
 
@@ -954,6 +986,31 @@ fn compile_anytls(
         shared_tls_block(tls, cert_path, key_path, None),
     );
     Value::Object(obj)
+}
+
+/// Compiles a Shadowsocks 2022 inbound block with one PSK per authorized user.
+fn compile_shadowsocks(inbound: &NodeInboundSpec, users: &[&AuthorizedUserCredential]) -> Value {
+    let InboundProtocolConfig::Shadowsocks { method, server_psk } = &inbound.protocol_config else {
+        return json!({});
+    };
+    let ss_users: Vec<Value> = users
+        .iter()
+        .map(|u| {
+            json!({
+                "name": u.proxy_username,
+                "password": derive_ss2022_user_psk(&u.proxy_password, method)
+            })
+        })
+        .collect();
+    json!({
+        "type": "shadowsocks",
+        "tag": inbound.tag,
+        "listen": inbound.listen,
+        "listen_port": inbound.listen_port,
+        "method": method,
+        "password": server_psk,
+        "users": ss_users
+    })
 }
 
 /// Builds the shared TLS configuration block for Hysteria 2, TUIC, and `AnyTLS`.
@@ -1327,5 +1384,61 @@ mod tests {
                 Some(5)
             );
         }
+    }
+
+    #[test]
+    fn compiles_shadowsocks2022_multiuser_and_combined_relay_password() {
+        let method = "2022-blake3-aes-128-gcm";
+        let server_psk = "AAAAAAAAAAAAAAAAAAAAAA==";
+        let user = AuthorizedUserCredential {
+            user_id: Uuid::new_v4(),
+            proxy_username: "alice".to_string(),
+            proxy_uuid: Uuid::new_v4(),
+            proxy_password: "alice-password".to_string(),
+        };
+        let inbound = NodeInboundSpec {
+            id: Uuid::new_v4(),
+            protocol: ProtocolType::Shadowsocks,
+            tag: "in-ss-50009".to_string(),
+            enabled: true,
+            listen: "::".to_string(),
+            listen_port: 50009,
+            port_hopping_range: None,
+            protocol_config: InboundProtocolConfig::Shadowsocks {
+                method: method.to_string(),
+                server_psk: server_psk.to_string(),
+            },
+            sort_order: 0,
+            outbound_tag: None,
+            allowed_usernames: None,
+        };
+
+        let compiled = compile_shadowsocks(&inbound, &[&user]);
+        assert_eq!(compiled["type"], "shadowsocks");
+        assert_eq!(compiled["method"], method);
+        assert_eq!(compiled["password"], server_psk);
+        assert_eq!(compiled["users"][0]["name"], "alice");
+        assert_eq!(
+            compiled["users"][0]["password"],
+            derive_ss2022_user_psk("alice-password", method)
+        );
+
+        let outbound = compile_shadowsocks_outbound(&OutboundSpec::Shadowsocks {
+            tag: "relay-ss2022".to_string(),
+            server: "ss.example.com".to_string(),
+            server_port: 50009,
+            method: method.to_string(),
+            password: "USER_PSK".to_string(),
+            server_psk: server_psk.to_string(),
+            bind_interface: Some("pppoe-wan".to_string()),
+            routing_mark: None,
+        });
+        assert_eq!(outbound["type"], "shadowsocks");
+        assert_eq!(outbound["method"], method);
+        assert_eq!(
+            outbound["password"],
+            ss2022_client_password(server_psk, "USER_PSK", method)
+        );
+        assert_eq!(outbound["bind_interface"], "pppoe-wan");
     }
 }

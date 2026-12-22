@@ -1,4 +1,4 @@
-export type ProtocolType = 'vless_reality' | 'hysteria2' | 'tuic' | 'anytls'
+export type ProtocolType = 'vless_reality' | 'hysteria2' | 'tuic' | 'anytls' | 'shadowsocks'
 
 export interface AuthUser {
   id: string

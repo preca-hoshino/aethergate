@@ -21,6 +21,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
+function ss2022KeyLen(method: string): number {
+  return method.includes('aes-128') ? 16 : 32
+}
+
+function randomSs2022Psk(bytes = 16): string {
+  const raw = crypto.getRandomValues(new Uint8Array(bytes))
+  return btoa(String.fromCharCode(...raw))
+}
+
 function defaultInboundFor(protocol: ProtocolType, host: string): NodeInboundSpec {
   const id = crypto.randomUUID()
   switch (protocol) {
@@ -101,6 +110,22 @@ function defaultInboundFor(protocol: ProtocolType, host: string): NodeInboundSpe
           padding_scheme: [],
         },
       }
+    case 'shadowsocks':
+      return {
+        id,
+        protocol,
+        tag: 'in-ss-50009',
+        enabled: true,
+        listen: '::',
+        listen_port: 50009,
+        port_hopping_range: null,
+        sort_order: 4,
+        protocol_config: {
+          protocol: 'shadowsocks',
+          method: '2022-blake3-aes-128-gcm',
+          server_psk: randomSs2022Psk(),
+        },
+      }
   }
 }
 
@@ -113,7 +138,7 @@ interface DnsRouteForm {
   reject_private_ip: boolean
 }
 
-type OutboundType = 'direct' | 'vless' | 'hysteria2' | 'tuic' | 'anytls'
+type OutboundType = 'direct' | 'vless' | 'hysteria2' | 'tuic' | 'anytls' | 'shadowsocks'
 
 interface CustomOutboundItem {
   type: OutboundType
@@ -136,9 +161,11 @@ interface CustomOutboundItem {
   zero_rtt_handshake?: boolean
   heartbeat?: string
   alpn?: string[]
+  method?: string
+  server_psk?: string
 }
 
-const OUTBOUND_TYPES: ReadonlyArray<OutboundType> = ['direct', 'vless', 'hysteria2', 'tuic', 'anytls']
+const OUTBOUND_TYPES: ReadonlyArray<OutboundType> = ['direct', 'vless', 'hysteria2', 'tuic', 'anytls', 'shadowsocks']
 
 function isOutboundType(raw: unknown): raw is OutboundType {
   return typeof raw === 'string' && OUTBOUND_TYPES.includes(raw as OutboundType)
@@ -194,6 +221,16 @@ function defaultOutboundFor(type: OutboundType): CustomOutboundItem {
         server_port: 40008,
         password: '',
         insecure: false,
+      }
+    case 'shadowsocks':
+      return {
+        type: 'shadowsocks',
+        tag: 'relay-ss2022',
+        server: '',
+        server_port: 50009,
+        method: '2022-blake3-aes-128-gcm',
+        password: '',
+        server_psk: '',
       }
   }
 }
@@ -265,6 +302,15 @@ function serializeOutbound(ob: CustomOutboundItem): Record<string, unknown> {
         password: ob.password ?? '',
         ...(ob.alpn?.length ? { alpn: ob.alpn } : {}),
       }
+    case 'shadowsocks': {
+      const { server_name: _sni, insecure: _insecure, ...plainBase } = relayBase
+      return {
+        ...plainBase,
+        method: ob.method?.trim() || '2022-blake3-aes-128-gcm',
+        server_psk: ob.server_psk?.trim() ?? '',
+        password: ob.password ?? '',
+      }
+    }
   }
 }
 
@@ -309,6 +355,8 @@ function parseOutbounds(raw: Array<Record<string, unknown>>): CustomOutboundItem
     zero_rtt_handshake: typeof ob.zero_rtt_handshake === 'boolean' ? ob.zero_rtt_handshake : false,
     heartbeat: typeof ob.heartbeat === 'string' ? ob.heartbeat : undefined,
     alpn: parseStringList(ob.alpn),
+    method: typeof ob.method === 'string' ? ob.method : undefined,
+    server_psk: typeof ob.server_psk === 'string' ? ob.server_psk : undefined,
   }))
 }
 
@@ -580,6 +628,7 @@ export function NodeDetailPage() {
                     <SelectItem value="hysteria2">Hysteria 2</SelectItem>
                     <SelectItem value="tuic">TUIC v5</SelectItem>
                     <SelectItem value="anytls">AnyTLS</SelectItem>
+                    <SelectItem value="shadowsocks">Shadowsocks 2022</SelectItem>
                   </SelectContent>
                 </Select>
                 <Button
@@ -608,7 +657,7 @@ export function NodeDetailPage() {
                     <div className="flex items-center gap-2">
                       <Badge>{ib.protocol}</Badge>
                       <Badge variant="outline">
-                        {ib.protocol === 'vless_reality' || ib.protocol === 'anytls' ? 'TCP' : 'UDP'}
+                        {ib.protocol === 'vless_reality' || ib.protocol === 'anytls' || ib.protocol === 'shadowsocks' ? 'TCP' : 'UDP'}
                       </Badge>
                     </div>
                     <div className="flex items-center gap-3">
@@ -888,6 +937,77 @@ export function NodeDetailPage() {
                       </div>
                     )
                   })()}
+
+                  {ib.protocol === 'shadowsocks' && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label className="text-xs">{t('nodeDetail.inbounds.ssMethod')}</Label>
+                        <Select
+                          value={
+                            typeof ib.protocol_config.method === 'string'
+                              ? ib.protocol_config.method
+                              : '2022-blake3-aes-128-gcm'
+                          }
+                          onValueChange={(v) => {
+                            setInbounds((prev) =>
+                              prev.map((x, i) =>
+                                i === idx
+                                  ? {
+                                      ...x,
+                                      protocol_config: {
+                                        ...x.protocol_config,
+                                        method: v,
+                                        server_psk: randomSs2022Psk(ss2022KeyLen(v)),
+                                      },
+                                    }
+                                  : x,
+                              ),
+                            )
+                          }}
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="2022-blake3-aes-128-gcm">
+                              2022-blake3-aes-128-gcm
+                            </SelectItem>
+                            <SelectItem value="2022-blake3-aes-256-gcm">
+                              2022-blake3-aes-256-gcm
+                            </SelectItem>
+                            <SelectItem value="2022-blake3-chacha20-poly1305">
+                              2022-blake3-chacha20-poly1305
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs">{t('nodeDetail.inbounds.ssServerPsk')}</Label>
+                        <Input
+                          value={
+                            typeof ib.protocol_config.server_psk === 'string'
+                              ? ib.protocol_config.server_psk
+                              : ''
+                          }
+                          onChange={(e) => {
+                            setInbounds((prev) =>
+                              prev.map((x, i) =>
+                                i === idx
+                                  ? {
+                                      ...x,
+                                      protocol_config: {
+                                        ...x.protocol_config,
+                                        server_psk: e.target.value,
+                                      },
+                                    }
+                                  : x,
+                              ),
+                            )
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -1083,6 +1203,7 @@ export function NodeDetailPage() {
                         <SelectItem value="hysteria2">{t('nodeDetail.routing.outboundHy2')}</SelectItem>
                         <SelectItem value="tuic">{t('nodeDetail.routing.outboundTuic')}</SelectItem>
                         <SelectItem value="anytls">{t('nodeDetail.routing.outboundAnytls')}</SelectItem>
+                        <SelectItem value="shadowsocks">Shadowsocks 2022</SelectItem>
                       </SelectContent>
                     </Select>
                     <Button
@@ -1196,9 +1317,13 @@ export function NodeDetailPage() {
                             />
                           </div>
                         )}
-                        {(ob.type === 'hysteria2' || ob.type === 'tuic' || ob.type === 'anytls') && (
+                        {(ob.type === 'hysteria2' || ob.type === 'tuic' || ob.type === 'anytls' || ob.type === 'shadowsocks') && (
                           <div className="space-y-1">
-                            <Label>{t('nodeDetail.routing.relayPassword')}</Label>
+                            <Label>
+                              {ob.type === 'shadowsocks'
+                                ? t('nodeDetail.routing.ssUserPsk')
+                                : t('nodeDetail.routing.relayPassword')}
+                            </Label>
                             <Input
                               value={ob.password ?? ''}
                               onChange={(e) => {
@@ -1206,6 +1331,29 @@ export function NodeDetailPage() {
                               }}
                             />
                           </div>
+                        )}
+                        {ob.type === 'shadowsocks' && (
+                          <>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.ssMethod')}</Label>
+                              <Input
+                                value={ob.method ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { method: e.target.value || undefined })
+                                }}
+                                placeholder="2022-blake3-aes-128-gcm"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label>{t('nodeDetail.routing.ssServerPsk')}</Label>
+                              <Input
+                                value={ob.server_psk ?? ''}
+                                onChange={(e) => {
+                                  updateOutbound(idx, { server_psk: e.target.value || undefined })
+                                }}
+                              />
+                            </div>
+                          </>
                         )}
                         {ob.type === 'vless' && (
                           <>

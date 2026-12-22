@@ -26,7 +26,7 @@
 
 ## Features
 
-* **Unified Multi-Protocol Orchestration**: Serve **VLESS + REALITY**, **Hysteria 2**, **TUIC v5**, and **AnyTLS** concurrently on a single node, with relay outbound chaining and per-inbound controls.
+* **Unified Multi-Protocol Orchestration**: Serve **VLESS + REALITY**, **Hysteria 2**, **TUIC v5**, **AnyTLS**, and **Shadowsocks 2022** concurrently on a single node, with relay outbound chaining and per-inbound controls.
 * **Zero-Trust Identity & Access**: Native OIDC integration (e.g., Logto) supporting self-service sign-up, administrator approval, and fine-grained proxy permissions by node or node group.
 * **Real-Time Traffic & Session Control**: Monthly traffic accounting across users, nodes, and user-node cross dimensions alongside live bandwidth monitoring, active session inspection, offline WAL buffering, and instant session kick.
 * **Ready-to-Use Subscriptions & Routing**: Built-in Clash / Mihomo, `sing-box`, and generic URI subscription generation, paired with a visual routing-rule builder and live config preview.

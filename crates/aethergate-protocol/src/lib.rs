@@ -23,7 +23,8 @@ pub use open_api::{
 };
 pub use protocol::{
     AuthorizedUserCredential, DnsRouteProfile, Hy2ObfsConfig, InboundProtocolConfig,
-    NodeInboundSpec, NodeTemplate, OutboundSpec, ProtocolType, TlsProfile, TransportLayer,
+    NodeInboundSpec, NodeTemplate, OutboundSpec, ProtocolType, SS2022_METHODS, TlsProfile,
+    TransportLayer, derive_ss2022_user_psk, ss2022_client_password, ss2022_key_len,
 };
 pub use sse::NodeSseEvent;
 pub use telemetry::{

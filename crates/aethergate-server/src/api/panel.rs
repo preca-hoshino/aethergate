@@ -1,4 +1,4 @@
-//! Panel REST API (`/api/v1/*`) for admin management, 4-protocol node builder,
+//! Panel REST API (`/api/v1/*`) for admin management, multi-protocol node builder,
 //! 3D monthly traffic analytics, audit logs, and user self-service portal.
 
 use std::collections::{HashMap, HashSet};
@@ -7,14 +7,16 @@ use std::net::IpAddr;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use aethergate_protocol::{
-    NodeInboundSpec, NodeSseEvent, OutboundSpec, ProtocolType, TlsProfile, TransportLayer,
-    encode_scoped_kick_proxy_username, validate_inbound_ports,
+    InboundProtocolConfig, NodeInboundSpec, NodeSseEvent, OutboundSpec, ProtocolType,
+    SS2022_METHODS, TlsProfile, TransportLayer, encode_scoped_kick_proxy_username, ss2022_key_len,
+    validate_inbound_ports,
 };
 
 use crate::auth::{AdminUser, AuthenticatedUser};
@@ -1422,12 +1424,34 @@ pub async fn replace_node_inbounds(
         .await?;
 
     for (idx, inbound) in req.inbounds.iter().enumerate() {
+        if let InboundProtocolConfig::Shadowsocks { method, server_psk } = &inbound.protocol_config
+        {
+            if !SS2022_METHODS.contains(&method.as_str()) {
+                return Err(AppError::BadRequest(format!(
+                    "unsupported Shadowsocks 2022 method '{method}'"
+                )));
+            }
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(server_psk.trim())
+                .map_err(|_| {
+                    AppError::BadRequest(
+                        "Shadowsocks 2022 server PSK must be valid base64".to_owned(),
+                    )
+                })?;
+            if decoded.len() != ss2022_key_len(method) {
+                return Err(AppError::BadRequest(format!(
+                    "Shadowsocks 2022 server PSK must decode to {} bytes for {method}",
+                    ss2022_key_len(method)
+                )));
+            }
+        }
         let proto = inbound.protocol_config.protocol_type();
         let proto_str = match proto {
             ProtocolType::VlessReality => "vless_reality",
             ProtocolType::Hysteria2 => "hysteria2",
             ProtocolType::Tuic => "tuic",
             ProtocolType::Anytls => "anytls",
+            ProtocolType::Shadowsocks => "shadowsocks",
         };
         let transport_str = match proto.transport_layer() {
             TransportLayer::Tcp => "tcp",
@@ -5600,7 +5624,8 @@ mod tests {
             { "type": "vless", "tag": "us-vless", "server": "us.example.com", "server_port": 60000, "uuid": uid, "public_key": "pk123" },
             { "type": "hysteria2", "tag": "jp-hy2", "server": "jp.example.com", "server_port": 40001, "password": "pw" },
             { "type": "tuic", "tag": "de-tuic", "server": "de.example.com", "server_port": 30006, "uuid": uid, "password": "pw" },
-            { "type": "anytls", "tag": "de-anytls", "server": "de.example.com", "server_port": 30008, "password": "pw" }
+            { "type": "anytls", "tag": "de-anytls", "server": "de.example.com", "server_port": 30008, "password": "pw" },
+            { "type": "shadowsocks", "tag": "de-ss2022", "server": "de.example.com", "server_port": 50009, "method": "2022-blake3-aes-128-gcm", "password": "user-psk", "server_psk": "server-psk" }
         ]);
         assert!(validate_outbounds_json(valid).is_ok());
 
