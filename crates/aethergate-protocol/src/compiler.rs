@@ -726,12 +726,14 @@ fn compile_urltest_outbound(spec: &OutboundSpec) -> Value {
         return json!({});
     };
     let interval_secs = (*probe_interval_secs).max(MIN_URLTEST_PROBE_INTERVAL_SECS);
+    let idle_timeout_secs = interval_secs.max(86_400);
     json!({
         "type": "urltest",
         "tag": tag,
         "outbounds": outbounds,
         "url": url,
         "interval": format!("{interval_secs}s"),
+        "idle_timeout": format!("{idle_timeout_secs}s"),
         "tolerance": tolerance_ms,
     })
 }
@@ -1522,6 +1524,7 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(auto["type"], "urltest");
         assert_eq!(auto["interval"], "3600s");
+        assert_eq!(auto["idle_timeout"], "86400s");
         assert_eq!(auto["outbounds"], json!(["candidate-a", "candidate-b"]));
     }
 }
