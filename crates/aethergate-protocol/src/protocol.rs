@@ -387,6 +387,44 @@ pub enum OutboundSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routing_mark: Option<u32>,
     },
+    /// Automatic latency/availability selection group (`sing-box` `urltest`).
+    #[serde(rename = "urltest")]
+    UrlTest {
+        /// Outbound group tag.
+        tag: String,
+        /// Candidate outbound tags.
+        outbounds: Vec<String>,
+        /// Probe URL used for health checks.
+        #[serde(default = "default_urltest_probe_url")]
+        url: String,
+        /// Probe interval in seconds (compiled as at least 3600 seconds).
+        #[serde(default = "default_urltest_probe_interval_secs")]
+        probe_interval_secs: u64,
+        /// Latency tolerance in milliseconds.
+        #[serde(default = "default_urltest_tolerance_ms")]
+        tolerance_ms: u32,
+    },
+}
+
+/// Minimum interval for automatic URL test probes (1 hour).
+pub const MIN_URLTEST_PROBE_INTERVAL_SECS: u64 = 3600;
+
+/// Default probe URL for automatic URL test groups.
+pub const DEFAULT_URLTEST_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+
+/// Default probe URL used by `urltest` groups.
+fn default_urltest_probe_url() -> String {
+    DEFAULT_URLTEST_PROBE_URL.to_owned()
+}
+
+/// Default probe interval for `urltest` groups.
+fn default_urltest_probe_interval_secs() -> u64 {
+    MIN_URLTEST_PROBE_INTERVAL_SECS
+}
+
+/// Default latency tolerance for `urltest` groups.
+fn default_urltest_tolerance_ms() -> u32 {
+    50
 }
 
 impl OutboundSpec {
@@ -399,7 +437,8 @@ impl OutboundSpec {
             | Self::Hysteria2 { tag, .. }
             | Self::Tuic { tag, .. }
             | Self::Anytls { tag, .. }
-            | Self::Shadowsocks { tag, .. } => tag,
+            | Self::Shadowsocks { tag, .. }
+            | Self::UrlTest { tag, .. } => tag,
         }
     }
 }
@@ -504,6 +543,9 @@ pub struct NodeTemplate {
     /// Optional additional outbounds (policy-routed direct or upstream relay).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outbounds: Vec<OutboundSpec>,
+    /// Server-generated adaptive outbounds; replaces `outbounds` when non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adaptive_outbounds: Vec<OutboundSpec>,
 }
 
 /// Deduplicated proxy user credential synced to a node.

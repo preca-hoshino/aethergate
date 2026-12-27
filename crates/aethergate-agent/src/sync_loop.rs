@@ -328,6 +328,7 @@ pub async fn run_agent_loop(cfg: AgentConfig) -> Result<()> {
         inbounds: Vec::new(),
         dns_route: serde_json::Value::Null,
         outbounds: Vec::new(),
+        adaptive_outbounds: Vec::new(),
     };
     let mut tls_profile = TlsProfile::default();
     let mut config_revision = verify.config_revision;

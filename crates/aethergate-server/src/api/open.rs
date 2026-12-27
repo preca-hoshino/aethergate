@@ -18,11 +18,12 @@ use uuid::Uuid;
 
 use aethergate_protocol::{
     AuthorizedUserCredential, ClientAuthRequest, ClientAuthResponse, CommandAckRequest,
-    ConfigFormat, DEFAULT_MAX_TIMESTAMP_SKEW_SECS, HEADER_NODE_ID, HEADER_NONCE, HEADER_SIGNATURE,
-    HEADER_TIMESTAMP, InboundProtocolConfig, NodeAuthVerifyResponse, NodeConfigResponse,
-    NodeInboundSpec, NodeSseEvent, NodeStatusReport, NodeTemplate, NodeUsersSyncResponse,
-    OutboundSpec, ReportAckAction, ReportAckResponse, ReportCadenceMode, TelemetryBatchRequest,
-    TlsProfile, UserActiveIp, UserDeltaEntry, UserDeltaOpKind, UserPresenceReport, UserSyncMode,
+    ConfigFormat, DEFAULT_MAX_TIMESTAMP_SKEW_SECS, DEFAULT_URLTEST_PROBE_URL, HEADER_NODE_ID,
+    HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, InboundProtocolConfig,
+    MIN_URLTEST_PROBE_INTERVAL_SECS, NodeAuthVerifyResponse, NodeConfigResponse, NodeInboundSpec,
+    NodeSseEvent, NodeStatusReport, NodeTemplate, NodeUsersSyncResponse, OutboundSpec,
+    ReportAckAction, ReportAckResponse, ReportCadenceMode, TelemetryBatchRequest, TlsProfile,
+    UserActiveIp, UserDeltaEntry, UserDeltaOpKind, UserPresenceReport, UserSyncMode,
     VerifyRequestParams, compile_singbox_config, compute_deterministic_etag,
     encode_scoped_kick_proxy_username, verify_request,
 };
@@ -357,11 +358,380 @@ async fn build_node_template(state: &AppState, node: &VerifiedNodeRow) -> AppRes
         });
     }
 
+    let adaptive_outbounds = build_adaptive_outbounds(state, node.id, &outbounds).await?;
+
     Ok(NodeTemplate {
         inbounds,
         dns_route: node.dns_route.clone(),
         outbounds,
+        adaptive_outbounds,
     })
+}
+
+/// Stored inbound row used when building adaptive relay outbounds.
+#[derive(Debug, sqlx::FromRow)]
+struct DbAdaptiveInboundRow {
+    /// Inbound listen port.
+    listen_port: i32,
+    /// Protocol-specific inbound configuration JSON.
+    protocol_config: Value,
+}
+
+/// Relay service account credential authorized for a target node.
+#[derive(Debug, sqlx::FromRow)]
+struct DbRelayCredentialRow {
+    /// Proxy UUID used by VLESS/TUIC.
+    proxy_uuid: Uuid,
+    /// Password used by AnyTLS/Shadowsocks/Hysteria2/TUIC.
+    proxy_password: String,
+}
+
+/// Target physical node row.
+#[derive(Debug, sqlx::FromRow)]
+struct DbTargetNodeRow {
+    /// Node UUID.
+    id: Uuid,
+    /// Node host.
+    host: String,
+}
+
+/// Connection fields carried from an existing relay outbound into adaptive candidates.
+struct RelaySeed<'a> {
+    /// Original outbound tag (becomes the adaptive group tag).
+    tag: &'a str,
+    /// Upstream server host.
+    server: &'a str,
+    /// Optional interface binding.
+    bind_interface: Option<String>,
+    /// Optional routing mark.
+    routing_mark: Option<u32>,
+    /// Preferred relay password used to select a matching relay account.
+    preferred_password: Option<&'a str>,
+    /// Original TLS server name (SNI).
+    server_name: Option<String>,
+    /// Original TLS verification mode.
+    insecure: bool,
+    /// Original ALPN list.
+    alpn: Vec<String>,
+}
+
+/// Extracts relay connection settings from an outbound specification.
+fn relay_seed(spec: &OutboundSpec) -> Option<RelaySeed<'_>> {
+    match spec {
+        OutboundSpec::Direct { .. } | OutboundSpec::UrlTest { .. } => None,
+        OutboundSpec::Vless {
+            tag,
+            server,
+            server_name,
+            insecure,
+            bind_interface,
+            routing_mark,
+            ..
+        } => Some(RelaySeed {
+            tag,
+            server,
+            bind_interface: bind_interface.clone(),
+            routing_mark: *routing_mark,
+            preferred_password: None,
+            server_name: server_name.clone(),
+            insecure: *insecure,
+            alpn: Vec::new(),
+        }),
+        OutboundSpec::Hysteria2 {
+            tag,
+            server,
+            password,
+            server_name,
+            insecure,
+            alpn,
+            bind_interface,
+            routing_mark,
+            ..
+        }
+        | OutboundSpec::Tuic {
+            tag,
+            server,
+            password,
+            server_name,
+            insecure,
+            alpn,
+            bind_interface,
+            routing_mark,
+            ..
+        }
+        | OutboundSpec::Anytls {
+            tag,
+            server,
+            password,
+            server_name,
+            insecure,
+            alpn,
+            bind_interface,
+            routing_mark,
+            ..
+        } => Some(RelaySeed {
+            tag,
+            server,
+            bind_interface: bind_interface.clone(),
+            routing_mark: *routing_mark,
+            preferred_password: Some(password),
+            server_name: server_name.clone(),
+            insecure: *insecure,
+            alpn: alpn.clone(),
+        }),
+        OutboundSpec::Shadowsocks {
+            tag,
+            server,
+            password,
+            bind_interface,
+            routing_mark,
+            ..
+        } => Some(RelaySeed {
+            tag,
+            server,
+            bind_interface: bind_interface.clone(),
+            routing_mark: *routing_mark,
+            preferred_password: Some(password),
+            server_name: None,
+            insecure: false,
+            alpn: Vec::new(),
+        }),
+    }
+}
+
+/// Allocates a deterministic unique tag for a generated candidate outbound.
+fn unique_outbound_tag(base: &str, suffix: &str, used: &mut HashSet<String>) -> String {
+    let first = format!("{base}-{suffix}");
+    if used.insert(first.clone()) {
+        return first;
+    }
+    let mut index = 2_u32;
+    loop {
+        let candidate = format!("{base}-{suffix}-{index}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+/// Loads a relay service account credential authorized for a target node.
+async fn load_relay_credential_for_node(
+    state: &AppState,
+    node_id: Uuid,
+    preferred_password: Option<&str>,
+) -> AppResult<Option<DbRelayCredentialRow>> {
+    let row = sqlx::query_as::<_, DbRelayCredentialRow>(
+        r"
+        SELECT u.proxy_uuid, u.proxy_password
+        FROM users u
+        WHERE u.deleted_at IS NULL
+          AND u.panel_status = 'active'
+          AND u.proxy_enabled = TRUE
+          AND u.account_type = 'relay'
+          AND (
+              EXISTS (SELECT 1 FROM user_node_grants ung WHERE ung.user_id = u.id AND ung.node_id = $1)
+              OR EXISTS (
+                  SELECT 1
+                  FROM user_node_group_grants ungg
+                  JOIN node_group_members ngm ON ngm.group_id = ungg.group_id
+                  WHERE ungg.user_id = u.id AND ngm.node_id = $1
+              )
+          )
+        ORDER BY (u.proxy_password = $2) DESC, u.proxy_username ASC
+        LIMIT 1
+        ",
+    )
+    .bind(node_id)
+    .bind(preferred_password.unwrap_or(""))
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(row)
+}
+
+/// Builds one adaptive protocol candidate from a target node inbound.
+fn build_adaptive_candidate(
+    seed: &RelaySeed<'_>,
+    host: &str,
+    listen_port: u16,
+    protocol_config: InboundProtocolConfig,
+    relay: &DbRelayCredentialRow,
+    used_tags: &mut HashSet<String>,
+) -> Option<(String, OutboundSpec)> {
+    match protocol_config {
+        InboundProtocolConfig::VlessReality {
+            server_name,
+            public_key,
+            short_ids,
+            flow,
+            fingerprint,
+            ..
+        } => {
+            if public_key.trim().is_empty() {
+                return None;
+            }
+            let short_id = short_ids.into_iter().find(|s| !s.trim().is_empty());
+            let tag = unique_outbound_tag(seed.tag, "vless", used_tags);
+            let candidate = OutboundSpec::Vless {
+                tag: tag.clone(),
+                server: host.to_string(),
+                server_port: listen_port,
+                uuid: relay.proxy_uuid,
+                flow: (!flow.trim().is_empty()).then_some(flow),
+                server_name: (!server_name.trim().is_empty()).then_some(server_name),
+                insecure: false,
+                fingerprint: (!fingerprint.trim().is_empty()).then_some(fingerprint),
+                public_key: Some(public_key),
+                short_id,
+                bind_interface: seed.bind_interface.clone(),
+                routing_mark: seed.routing_mark,
+            };
+            Some((tag, candidate))
+        }
+        InboundProtocolConfig::Anytls { .. } => {
+            let tag = unique_outbound_tag(seed.tag, "anytls", used_tags);
+            let candidate = OutboundSpec::Anytls {
+                tag: tag.clone(),
+                server: host.to_string(),
+                server_port: listen_port,
+                password: relay.proxy_password.clone(),
+                server_name: seed.server_name.clone().or_else(|| Some(host.to_string())),
+                insecure: seed.insecure,
+                alpn: seed.alpn.clone(),
+                bind_interface: seed.bind_interface.clone(),
+                routing_mark: seed.routing_mark,
+            };
+            Some((tag, candidate))
+        }
+        InboundProtocolConfig::Shadowsocks { method, server_psk } => {
+            if server_psk.trim().is_empty() {
+                return None;
+            }
+            let tag = unique_outbound_tag(seed.tag, "ss", used_tags);
+            let candidate = OutboundSpec::Shadowsocks {
+                tag: tag.clone(),
+                server: host.to_string(),
+                server_port: listen_port,
+                method,
+                password: relay.proxy_password.clone(),
+                server_psk,
+                bind_interface: seed.bind_interface.clone(),
+                routing_mark: seed.routing_mark,
+            };
+            Some((tag, candidate))
+        }
+        InboundProtocolConfig::Hysteria2 { .. } | InboundProtocolConfig::Tuic { .. } => None,
+    }
+}
+
+/// Builds adaptive protocol candidates and `urltest` groups for relay outbounds.
+///
+/// Existing outbounds are kept verbatim when no matching parent node or fewer than two
+/// compatible parent protocols are available. All generated candidates inherit the
+/// original outbound's `bind_interface` and `routing_mark`.
+async fn build_adaptive_outbounds(
+    state: &AppState,
+    physical_node_id: Uuid,
+    outbounds: &[OutboundSpec],
+) -> AppResult<Vec<OutboundSpec>> {
+    if outbounds.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut used_tags: HashSet<String> = outbounds
+        .iter()
+        .map(|spec| spec.tag().to_string())
+        .collect();
+    let mut result = Vec::new();
+    let mut generated_any = false;
+
+    for spec in outbounds {
+        let Some(seed) = relay_seed(spec) else {
+            result.push(spec.clone());
+            continue;
+        };
+
+        let target = sqlx::query_as::<_, DbTargetNodeRow>(
+            r"
+            SELECT id, host
+            FROM nodes
+            WHERE host = $1 AND parent_node_id IS NULL
+            LIMIT 1
+            ",
+        )
+        .bind(seed.server)
+        .fetch_optional(&state.db)
+        .await?;
+
+        let Some(target) = target.filter(|row| row.id != physical_node_id) else {
+            result.push(spec.clone());
+            continue;
+        };
+
+        let Some(relay) =
+            load_relay_credential_for_node(state, target.id, seed.preferred_password).await?
+        else {
+            result.push(spec.clone());
+            continue;
+        };
+
+        let inbound_rows = sqlx::query_as::<_, DbAdaptiveInboundRow>(
+            r"
+            SELECT listen_port, protocol_config
+            FROM node_inbounds
+            WHERE node_id = $1 AND enabled = TRUE
+            ORDER BY sort_order ASC, listen_port ASC
+            ",
+        )
+        .bind(target.id)
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut candidates: Vec<OutboundSpec> = Vec::new();
+        let mut candidate_tags: Vec<String> = Vec::new();
+        for row in inbound_rows {
+            let Ok(protocol_config) =
+                serde_json::from_value::<InboundProtocolConfig>(row.protocol_config)
+            else {
+                continue;
+            };
+            let Ok(listen_port) = u16::try_from(row.listen_port) else {
+                continue;
+            };
+            if listen_port == 0 {
+                continue;
+            }
+            let Some((tag, candidate)) = build_adaptive_candidate(
+                &seed,
+                &target.host,
+                listen_port,
+                protocol_config,
+                &relay,
+                &mut used_tags,
+            ) else {
+                continue;
+            };
+            candidate_tags.push(tag);
+            candidates.push(candidate);
+        }
+
+        if candidates.len() < 2 {
+            result.push(spec.clone());
+            continue;
+        }
+
+        result.extend(candidates);
+        result.push(OutboundSpec::UrlTest {
+            tag: seed.tag.to_string(),
+            outbounds: candidate_tags,
+            url: DEFAULT_URLTEST_PROBE_URL.to_string(),
+            probe_interval_secs: MIN_URLTEST_PROBE_INTERVAL_SECS,
+            tolerance_ms: 50,
+        });
+        generated_any = true;
+    }
+
+    Ok(if generated_any { result } else { Vec::new() })
 }
 
 /// Query params for `GET /api/open/v1/users`.
@@ -1788,5 +2158,79 @@ mod tests {
         );
         assert_eq!(active_users.get(&physical), Some(&1));
         assert_eq!(active_users.get(&logical_via), Some(&0));
+    }
+
+    #[test]
+    fn adaptive_candidate_generation_covers_enabled_parent_protocols() {
+        let relay = DbRelayCredentialRow {
+            proxy_uuid: Uuid::new_v4(),
+            proxy_password: "relay-password".to_owned(),
+        };
+        let seed = RelaySeed {
+            tag: "jp-anytls",
+            server: "arts-jp-hnd-01.proxy.restart.org.cn",
+            bind_interface: Some("pppoe-wan".to_owned()),
+            routing_mark: None,
+            preferred_password: Some("relay-password"),
+            server_name: Some("arts-jp-hnd-01.proxy.restart.org.cn".to_owned()),
+            insecure: false,
+            alpn: Vec::new(),
+        };
+        let mut used = HashSet::from(["jp-anytls".to_owned()]);
+
+        let vless = build_adaptive_candidate(
+            &seed,
+            "arts-jp-hnd-01.proxy.restart.org.cn",
+            40000,
+            InboundProtocolConfig::VlessReality {
+                server_name: "www.yahoo.co.jp".to_owned(),
+                handshake_server: "www.yahoo.co.jp".to_owned(),
+                handshake_port: 443,
+                private_key: "private".to_owned(),
+                public_key: "public-key".to_owned(),
+                short_ids: vec!["0123456789abcdef".to_owned()],
+                flow: "xtls-rprx-vision".to_owned(),
+                fingerprint: "chrome".to_owned(),
+                alpn: Vec::new(),
+                max_time_difference: None,
+            },
+            &relay,
+            &mut used,
+        );
+        assert!(vless.is_some());
+        if let Some((tag, candidate)) = vless {
+            assert_eq!(tag, "jp-anytls-vless");
+            assert!(matches!(candidate, OutboundSpec::Vless { .. }));
+            if let OutboundSpec::Vless {
+                uuid,
+                server_port,
+                bind_interface,
+                public_key,
+                ..
+            } = candidate
+            {
+                assert_eq!(uuid, relay.proxy_uuid);
+                assert_eq!(server_port, 40000);
+                assert_eq!(bind_interface.as_deref(), Some("pppoe-wan"));
+                assert_eq!(public_key.as_deref(), Some("public-key"));
+            }
+        }
+
+        let ss = build_adaptive_candidate(
+            &seed,
+            "arts-jp-hnd-01.proxy.restart.org.cn",
+            40009,
+            InboundProtocolConfig::Shadowsocks {
+                method: "2022-blake3-aes-128-gcm".to_owned(),
+                server_psk: "AAAAAAAAAAAAAAAAAAAAAA==".to_owned(),
+            },
+            &relay,
+            &mut used,
+        );
+        assert!(ss.is_some());
+        if let Some((tag, candidate)) = ss {
+            assert_eq!(tag, "jp-anytls-ss");
+            assert!(matches!(candidate, OutboundSpec::Shadowsocks { .. }));
+        }
     }
 }

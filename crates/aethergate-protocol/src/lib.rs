@@ -22,9 +22,10 @@ pub use open_api::{
     NodeConfigResponse, NodeUsersSyncResponse, UserDeltaEntry, UserDeltaOpKind, UserSyncMode,
 };
 pub use protocol::{
-    AuthorizedUserCredential, DnsRouteProfile, Hy2ObfsConfig, InboundProtocolConfig,
-    NodeInboundSpec, NodeTemplate, OutboundSpec, ProtocolType, SS2022_METHODS, TlsProfile,
-    TransportLayer, derive_ss2022_user_psk, ss2022_client_password, ss2022_key_len,
+    AuthorizedUserCredential, DEFAULT_URLTEST_PROBE_URL, DnsRouteProfile, Hy2ObfsConfig,
+    InboundProtocolConfig, MIN_URLTEST_PROBE_INTERVAL_SECS, NodeInboundSpec, NodeTemplate,
+    OutboundSpec, ProtocolType, SS2022_METHODS, TlsProfile, TransportLayer, derive_ss2022_user_psk,
+    ss2022_client_password, ss2022_key_len,
 };
 pub use sse::NodeSseEvent;
 pub use telemetry::{

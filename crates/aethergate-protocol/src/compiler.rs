@@ -8,9 +8,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::protocol::{
-    AuthorizedUserCredential, DnsRouteProfile, InboundProtocolConfig, NodeInboundSpec,
-    NodeTemplate, OutboundSpec, TlsProfile, TransportLayer, derive_ss2022_user_psk,
-    ss2022_client_password,
+    AuthorizedUserCredential, DnsRouteProfile, InboundProtocolConfig,
+    MIN_URLTEST_PROBE_INTERVAL_SECS, NodeInboundSpec, NodeTemplate, OutboundSpec, TlsProfile,
+    TransportLayer, derive_ss2022_user_psk, ss2022_client_password,
 };
 
 /// Errors produced during port validation or `sing-box` JSON compilation.
@@ -256,7 +256,12 @@ pub fn compile_singbox_config(
         .map(|u| u.proxy_username.as_str())
         .collect();
 
-    let (compiled_outbounds, stat_outbound_tags) = compile_outbounds(&template.outbounds);
+    let effective_outbounds = if template.adaptive_outbounds.is_empty() {
+        &template.outbounds
+    } else {
+        &template.adaptive_outbounds
+    };
+    let (compiled_outbounds, stat_outbound_tags) = compile_outbounds(effective_outbounds);
     let dns_block = compile_dns_block(&dns_route);
     let route_block = compile_route_block(&dns_route, inbound_route_rules);
 
@@ -708,6 +713,29 @@ fn compile_shadowsocks_outbound(spec: &OutboundSpec) -> Value {
     Value::Object(m)
 }
 
+/// Compiles a `sing-box` `urltest` outbound group.
+fn compile_urltest_outbound(spec: &OutboundSpec) -> Value {
+    let OutboundSpec::UrlTest {
+        tag,
+        outbounds,
+        url,
+        probe_interval_secs,
+        tolerance_ms,
+    } = spec
+    else {
+        return json!({});
+    };
+    let interval_secs = (*probe_interval_secs).max(MIN_URLTEST_PROBE_INTERVAL_SECS);
+    json!({
+        "type": "urltest",
+        "tag": tag,
+        "outbounds": outbounds,
+        "url": url,
+        "interval": format!("{interval_secs}s"),
+        "tolerance": tolerance_ms,
+    })
+}
+
 /// Compiles a single custom [`OutboundSpec`] into a `sing-box` outbound JSON value.
 fn compile_single_outbound(spec: &OutboundSpec) -> Value {
     match spec {
@@ -721,6 +749,7 @@ fn compile_single_outbound(spec: &OutboundSpec) -> Value {
         OutboundSpec::Tuic { .. } => compile_tuic_outbound(spec),
         OutboundSpec::Anytls { .. } => compile_anytls_outbound(spec),
         OutboundSpec::Shadowsocks { .. } => compile_shadowsocks_outbound(spec),
+        OutboundSpec::UrlTest { .. } => compile_urltest_outbound(spec),
     }
 }
 
@@ -1163,6 +1192,7 @@ mod tests {
             inbounds: sample_inbounds(),
             dns_route: json!({}),
             outbounds: vec![],
+            adaptive_outbounds: vec![],
         };
         let users = vec![AuthorizedUserCredential {
             user_id: Uuid::new_v4(),
@@ -1248,6 +1278,7 @@ mod tests {
                     routing_mark: Some(262_144),
                 },
             ],
+            adaptive_outbounds: vec![],
         };
         let users = vec![
             AuthorizedUserCredential {
@@ -1353,6 +1384,7 @@ mod tests {
                     routing_mark: Some(262_144),
                 },
             ],
+            adaptive_outbounds: vec![],
         };
 
         let cfg = compile_singbox_config(
@@ -1440,5 +1472,56 @@ mod tests {
             ss2022_client_password(server_psk, "USER_PSK", method)
         );
         assert_eq!(outbound["bind_interface"], "pppoe-wan");
+    }
+
+    #[test]
+    fn compiles_adaptive_urltest_group_and_clamps_probe_interval() {
+        let template = NodeTemplate {
+            inbounds: Vec::new(),
+            dns_route: Value::Null,
+            outbounds: vec![OutboundSpec::Direct {
+                tag: "stale-outbound".to_string(),
+                bind_interface: None,
+                routing_mark: None,
+            }],
+            adaptive_outbounds: vec![
+                OutboundSpec::Direct {
+                    tag: "candidate-a".to_string(),
+                    bind_interface: Some("pppoe-wan".to_string()),
+                    routing_mark: None,
+                },
+                OutboundSpec::Direct {
+                    tag: "candidate-b".to_string(),
+                    bind_interface: Some("pppoe-wan".to_string()),
+                    routing_mark: None,
+                },
+                OutboundSpec::UrlTest {
+                    tag: "auto".to_string(),
+                    outbounds: vec!["candidate-a".to_string(), "candidate-b".to_string()],
+                    url: crate::protocol::DEFAULT_URLTEST_PROBE_URL.to_string(),
+                    probe_interval_secs: 60,
+                    tolerance_ms: 50,
+                },
+            ],
+        };
+
+        let cfg = compile_singbox_config(
+            &template,
+            &TlsProfile::default(),
+            &[],
+            &LocalAgentOverrides::default(),
+        );
+        assert!(cfg.is_ok());
+        let Ok(cfg) = cfg else { return };
+        let outbounds = cfg["outbounds"].as_array().cloned().unwrap_or_default();
+        assert!(outbounds.iter().all(|o| o["tag"] != "stale-outbound"));
+        let auto = outbounds
+            .iter()
+            .find(|o| o["tag"] == "auto")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(auto["type"], "urltest");
+        assert_eq!(auto["interval"], "3600s");
+        assert_eq!(auto["outbounds"], json!(["candidate-a", "candidate-b"]));
     }
 }
