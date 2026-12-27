@@ -499,6 +499,19 @@ fn relay_seed(spec: &OutboundSpec) -> Option<RelaySeed<'_>> {
     }
 }
 
+/// Returns the generated candidate suffix matching the original outbound protocol.
+fn original_protocol_suffix(spec: &OutboundSpec) -> Option<&'static str> {
+    match spec {
+        OutboundSpec::Vless { .. } => Some("vless"),
+        OutboundSpec::Anytls { .. } => Some("anytls"),
+        OutboundSpec::Shadowsocks { .. } => Some("ss"),
+        OutboundSpec::Direct { .. }
+        | OutboundSpec::Hysteria2 { .. }
+        | OutboundSpec::Tuic { .. }
+        | OutboundSpec::UrlTest { .. } => None,
+    }
+}
+
 /// Allocates a deterministic unique tag for a generated candidate outbound.
 fn unique_outbound_tag(base: &str, suffix: &str, used: &mut HashSet<String>) -> String {
     let first = format!("{base}-{suffix}");
@@ -718,6 +731,17 @@ async fn build_adaptive_outbounds(
         if candidates.len() < 2 {
             result.push(spec.clone());
             continue;
+        }
+
+        // Preserve the historical protocol as the first fallback when probes are unavailable.
+        if let Some(suffix) = original_protocol_suffix(spec) {
+            let preferred_tag = format!("{}-{suffix}", seed.tag);
+            if let Some(pos) = candidate_tags.iter().position(|tag| tag == &preferred_tag) {
+                let tag = candidate_tags.remove(pos);
+                candidate_tags.insert(0, tag);
+                let candidate = candidates.remove(pos);
+                candidates.insert(0, candidate);
+            }
         }
 
         result.extend(candidates);
