@@ -592,7 +592,7 @@ fn append_mihomo_proxy_entry(
             let pqc_line = mihomo_reality_pqc_line(tls.pqc_enabled);
             let _ = writeln!(
                 out,
-                "  - name: {}\n    type: vless\n    server: {}\n    port: {}\n    uuid: {}\n    flow: {}\n    tls: true\n    udp: true\n    servername: {}\n    reality: true\n    reality-opts:\n      public-key: {}\n      short-id: {}{pqc_line}\n    client-fingerprint: {fingerprint}\n",
+                "  - name: {}\n    type: vless\n    server: {}\n    port: {}\n    ip-version: ipv6-prefer\n    uuid: {}\n    flow: {}\n    tls: true\n    udp: true\n    servername: {}\n    reality: true\n    reality-opts:\n      public-key: {}\n      short-id: {}{pqc_line}\n    client-fingerprint: {fingerprint}\n",
                 yaml_quote(&proxy_name),
                 row.host,
                 row.listen_port,
@@ -609,7 +609,7 @@ fn append_mihomo_proxy_entry(
         InboundProtocolConfig::Hysteria2 { obfs, .. } => {
             let _ = writeln!(
                 out,
-                "  - name: {}\n    type: hysteria2\n    server: {}\n    port: {}",
+                "  - name: {}\n    type: hysteria2\n    server: {}\n    port: {}\n    ip-version: ipv6-prefer",
                 yaml_quote(&proxy_name),
                 row.host,
                 row.listen_port,
@@ -642,7 +642,7 @@ fn append_mihomo_proxy_entry(
             let alpn_list = alpn.join(", ");
             let _ = writeln!(
                 out,
-                "  - name: {}\n    type: tuic\n    server: {}\n    port: {}\n    uuid: {}\n    password: {}\n    alpn: [{alpn_list}]\n    congestion-controller: {congestion_control}\n    udp-relay-mode: {udp_relay_mode}\n    sni: {}\n    udp: true\n    skip-cert-verify: {skip_cert}\n",
+                "  - name: {}\n    type: tuic\n    server: {}\n    port: {}\n    ip-version: ipv6-prefer\n    uuid: {}\n    password: {}\n    alpn: [{alpn_list}]\n    congestion-controller: {congestion_control}\n    udp-relay-mode: {udp_relay_mode}\n    sni: {}\n    udp: true\n    skip-cert-verify: {skip_cert}\n",
                 yaml_quote(&proxy_name),
                 row.host,
                 row.listen_port,
@@ -654,7 +654,7 @@ fn append_mihomo_proxy_entry(
         InboundProtocolConfig::Anytls { .. } => {
             let _ = writeln!(
                 out,
-                "  - name: {}\n    type: anytls\n    server: {}\n    port: {}\n    password: {}\n    sni: {}\n    skip-cert-verify: {skip_cert}\n    udp: true\n",
+                "  - name: {}\n    type: anytls\n    server: {}\n    port: {}\n    ip-version: ipv6-prefer\n    password: {}\n    sni: {}\n    skip-cert-verify: {skip_cert}\n    udp: true\n",
                 yaml_quote(&proxy_name),
                 row.host,
                 row.listen_port,
@@ -666,7 +666,7 @@ fn append_mihomo_proxy_entry(
             let password = ss2022_client_password(&server_psk, proxy_password, &method);
             let _ = writeln!(
                 out,
-                "  - name: {}\n    type: ss\n    server: {}\n    port: {}\n    cipher: {}\n    password: {}\n    udp: true\n",
+                "  - name: {}\n    type: ss\n    server: {}\n    port: {}\n    ip-version: ipv6-prefer\n    cipher: {}\n    password: {}\n    udp: true\n",
                 yaml_quote(&proxy_name),
                 row.host,
                 row.listen_port,
