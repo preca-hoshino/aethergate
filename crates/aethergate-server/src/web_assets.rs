@@ -25,6 +25,7 @@ const SPA_ROUTE_PREFIXES: &[&str] = &[
     "audit-logs",
     "settings",
     "portal",
+    "billing",
 ];
 
 /// Resolves a request path (without leading `/`) to a canonical embedded asset path,
@@ -61,6 +62,9 @@ fn is_public_brand_asset(canonical_path: &str) -> bool {
 #[must_use]
 pub fn is_allowed_spa_route(path: &str) -> bool {
     let trimmed = path.trim_matches('/');
+    if trimmed == "admin/billing" || trimmed.starts_with("admin/billing/") {
+        return true;
+    }
     let first_segment = trimmed.split('/').next().unwrap_or("");
     SPA_ROUTE_PREFIXES.contains(&first_segment)
 }
@@ -225,6 +229,10 @@ mod tests {
         assert!(is_allowed_spa_route("/nodes/123"));
         assert!(is_allowed_spa_route("rules"));
         assert!(is_allowed_spa_route("data-board"));
+        assert!(is_allowed_spa_route("billing"));
+        assert!(is_allowed_spa_route("billing/statement-id/pay"));
+        assert!(is_allowed_spa_route("admin/billing"));
+        assert!(!is_allowed_spa_route("admin/secret"));
         assert!(!is_allowed_spa_route("analytics"));
         assert!(is_allowed_spa_route("sign-in"));
         assert!(is_allowed_spa_route("terms"));
