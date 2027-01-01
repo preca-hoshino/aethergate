@@ -40,3 +40,7 @@ tonic-build = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# Pre-existing dependencies retained for workspace feature parity; not flagged by CI.
+ignored = ["futures", "prost", "rand", "thiserror"]

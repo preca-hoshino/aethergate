@@ -1,6 +1,9 @@
 import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { NotFoundView, RootLayout } from '@/components/layout/RootLayout'
 import { AuditLogsPage } from '@/pages/AuditLogsPage'
+import { BillingAdminPage } from '@/pages/BillingAdminPage'
+import { BillingCheckoutPage } from '@/pages/BillingCheckoutPage'
+import { BillingPage } from '@/pages/BillingPage'
 import { ClashRulesPage } from '@/pages/ClashRulesPage'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { DataBoardPage } from '@/pages/DataBoardPage'
@@ -93,6 +96,26 @@ const portalRoute = createRoute({
   component: PortalPage,
 })
 
+const billingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/billing',
+  component: BillingPage,
+})
+
+const billingCheckoutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/billing/$statementId/pay',
+  component: BillingCheckoutPage,
+})
+
+const billingAdminRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/admin/billing',
+  validateSearch: (search: Record<string, unknown>): { userId?: string } =>
+    typeof search.userId === 'string' ? { userId: search.userId } : {},
+  component: BillingAdminPage,
+})
+
 const routeTree = rootRoute.addChildren([
   signInRoute,
   termsRoute,
@@ -107,6 +130,9 @@ const routeTree = rootRoute.addChildren([
   auditLogsRoute,
   settingsRoute,
   portalRoute,
+  billingRoute,
+  billingCheckoutRoute,
+  billingAdminRoute,
 ])
 
 export const router = createRouter({

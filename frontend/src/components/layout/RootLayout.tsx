@@ -9,8 +9,12 @@ import type { AuthUser } from '@/types/api'
 import { AdminShell } from '@/components/layout/AdminShell'
 import { Button } from '@/components/ui/button'
 
-const USER_ALLOWED_PATHS = new Set(['/portal', '/data-board'])
+const USER_ALLOWED_PATHS = new Set(['/portal', '/data-board', '/billing'])
 const PUBLIC_PATHS = new Set(['/sign-in', '/terms', '/privacy'])
+
+function isUserAllowedPath(pathname: string): boolean {
+  return USER_ALLOWED_PATHS.has(pathname) || pathname.startsWith('/billing/')
+}
 
 export function RootLayout() {
   const { t } = useTranslation()
@@ -41,7 +45,7 @@ export function RootLayout() {
   useEffect(() => {
     if (!isPublicRoute && !isLoading && (isError || !user)) {
       void navigate({ to: '/sign-in' })
-    } else if (user && user.role !== 'admin' && !USER_ALLOWED_PATHS.has(pathname) && !isPublicRoute) {
+    } else if (user && user.role !== 'admin' && !isUserAllowedPath(pathname) && !isPublicRoute) {
       void navigate({ to: '/portal' })
     }
   }, [isPublicRoute, isLoading, isError, user, pathname, navigate])

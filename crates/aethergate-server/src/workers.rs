@@ -38,6 +38,17 @@ pub fn spawn_background_workers(state: AppState) {
         }
     });
 
+    let billing_state = state.clone();
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(300));
+        loop {
+            ticker.tick().await;
+            if let Err(err) = crate::billing::service::run_billing_tick(&billing_state).await {
+                tracing::warn!(error = %err, "billing close tick failed");
+            }
+        }
+    });
+
     if state.config.oidc.enabled {
         let oidc_state = state;
         tokio::spawn(async move {

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, GitBranch, Laptop, Search } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { Clock, GitBranch, Laptop, ReceiptText, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
@@ -11,6 +12,7 @@ import { LiveSessionsDialog, type LiveSessionEntry } from '@/components/live-ses
 import { PortalKpiGrid } from '@/components/portal/portal-kpi-grid'
 import { PortalNodeCard } from '@/components/portal/portal-node-card'
 import { PortalSubscriptionHub } from '@/components/portal/portal-subscription-hub'
+import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -193,9 +195,17 @@ export function PortalPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t('portal.title')}</h1>
-        <p className="text-muted-foreground text-sm">{t('portal.subtitle', { month })}</p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">{t('portal.title')}</h1>
+          <p className="text-muted-foreground text-sm">{t('portal.subtitle', { month })}</p>
+        </div>
+        <Button asChild variant="outline" size="sm">
+          <Link to="/billing">
+            <ReceiptText className="size-3.5" />
+            <span>{t('portal.billingLink')}</span>
+          </Link>
+        </Button>
       </div>
 
       <PortalKpiGrid

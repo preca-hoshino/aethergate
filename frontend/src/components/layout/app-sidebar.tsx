@@ -5,10 +5,12 @@ import {
   FileText,
   LayoutDashboard,
   LineChart,
+  ReceiptText,
   Route,
   Server,
   Settings,
   Users,
+  Wallet,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '@/stores/use-app-store'
@@ -41,6 +43,7 @@ export function AppSidebar({ user }: AppSidebarProps) {
   const portalItems: ReadonlyArray<NavItemConfig> = [
     { title: t('nav.myPortal'), to: '/portal', icon: Activity },
     { title: t('nav.dataBoard'), to: '/data-board', icon: LineChart },
+    { title: t('nav.billing'), to: '/billing', icon: ReceiptText },
   ]
 
   const consoleItems: ReadonlyArray<NavItemConfig> = [
@@ -49,6 +52,7 @@ export function AppSidebar({ user }: AppSidebarProps) {
     { title: t('nav.nodeGroups'), to: '/node-groups', icon: Boxes },
     { title: t('nav.rules'), to: '/rules', icon: Route },
     { title: t('nav.users'), to: '/users', icon: Users },
+    { title: t('nav.billingAdmin'), to: '/admin/billing', icon: Wallet },
   ]
 
   const systemItems: ReadonlyArray<NavItemConfig> = [

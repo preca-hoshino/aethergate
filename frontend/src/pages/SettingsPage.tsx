@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ExternalLink, FileCode2, Info, Palette, RotateCcw, Route, Save, Wrench } from 'lucide-react'
+import { CreditCard, ExternalLink, FileCode2, Info, Palette, RotateCcw, Route, Save, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getActiveLocale, setAppLocale, type AppLocale } from '@/i18n'
@@ -14,6 +14,7 @@ import {
   type ThemeMode,
 } from '@/stores/use-app-store'
 import type { AboutInfo, AuthProvidersResponse, PublicFooterInfo } from '@/types/api'
+import { BillingPaymentSettingsPanel } from '@/components/billing-payment-settings-panel'
 import { BrandLogo } from '@/components/brand-logo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -29,7 +30,7 @@ interface MihomoTemplateDto {
   rules_yaml: string
 }
 
-type SettingsSection = 'general' | 'mihomo' | 'appearance' | 'about'
+type SettingsSection = 'general' | 'mihomo' | 'billing' | 'appearance' | 'about'
 
 export function SettingsPage() {
   const { t, i18n } = useTranslation()
@@ -114,6 +115,7 @@ export function SettingsPage() {
   const navItems: ReadonlyArray<{ id: SettingsSection; title: string; icon: typeof Wrench }> = [
     { id: 'general', title: t('settings.sections.general'), icon: Wrench },
     { id: 'mihomo', title: t('settings.sections.mihomo'), icon: FileCode2 },
+    { id: 'billing', title: t('settings.sections.billing'), icon: CreditCard },
     { id: 'appearance', title: t('settings.sections.appearance'), icon: Palette },
     { id: 'about', title: t('settings.sections.about'), icon: Info },
   ]
@@ -311,6 +313,8 @@ export function SettingsPage() {
               </CardContent>
             </Card>
           )}
+
+          {section === 'billing' && <BillingPaymentSettingsPanel />}
 
           {section === 'appearance' && (
             <Card className="max-w-2xl">

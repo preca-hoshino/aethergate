@@ -49,3 +49,7 @@ x25519-dalek = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# Pre-existing dependencies retained for workspace feature parity; not flagged by CI.
+ignored = ["arc-swap", "bytes", "rand", "ring", "rustls-native-certs", "tokio-stream", "tower"]

@@ -443,3 +443,109 @@ export interface PreviewMihomoRulesResponse {
     reason: string | null
   }>
 }
+
+export type BillingStatementStatus = 'pending' | 'partial' | 'paid' | 'void' | 'refunded'
+
+export interface BillingStatement {
+  id: string
+  stat_month: string
+  currency: string
+  traffic_cost: number
+  fixed_fee: number
+  total_cost: number
+  paid_cost: number
+  status: BillingStatementStatus
+  due_at: string
+  issued_at: string
+  closed_at: string | null
+  is_live: boolean
+  overdue: boolean
+  pending_payment: boolean
+}
+
+export interface BillingStatementItem {
+  kind: 'traffic' | 'machine_fee' | 'logical_fee' | 'adjustment'
+  node_id: string | null
+  node_name: string
+  quantity: number
+  unit_price: number
+  amount: number
+}
+
+export type BillingPaymentStatus = 'created' | 'pending' | 'succeeded' | 'failed' | 'expired' | 'refunded'
+
+export interface BillingPayment {
+  id: string
+  out_trade_no: string
+  provider: string
+  amount: number
+  currency: string
+  status: BillingPaymentStatus
+  checkout_url: string | null
+  created_at: string
+  paid_at: string | null
+  expires_at: string
+}
+
+export interface BillingStatementDetail {
+  statement: BillingStatement
+  items: BillingStatementItem[]
+  payments: BillingPayment[]
+}
+
+export interface BillingList {
+  currency: string
+  registration_month: string
+  current_month: string
+  outstanding_total: number
+  paid_total: number
+  statements: BillingStatement[]
+}
+
+export interface BillingPaymentMethod {
+  id: string
+  enabled: boolean
+  configured: boolean
+}
+
+export interface BillingPaymentMethods {
+  currency: string
+  manual_enabled: boolean
+  manual_instructions: string
+  methods: BillingPaymentMethod[]
+}
+
+export interface BillingCheckoutResponse {
+  payment: BillingPayment
+  mode: 'manual' | 'redirect'
+  checkout_url: string | null
+  instructions: string | null
+}
+
+export interface AdminBillingStatement extends BillingStatement {
+  user_id: string
+  display_name: string
+  email: string | null
+  proxy_username: string
+}
+
+export interface FastSpringSettings {
+  enabled: boolean
+  live: boolean
+  checkout_path: string
+  product_path: string
+  api_username: string
+  api_password_set: boolean
+  webhook_secret_set: boolean
+  api_base_url: string
+  default_country: string
+  default_locale: string
+  configured: boolean
+}
+
+export interface BillingPaymentSettings {
+  manual_enabled: boolean
+  manual_instructions: string
+  fastspring: FastSpringSettings
+  webhook_url: string
+}

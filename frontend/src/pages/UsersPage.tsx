@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef, type Table as ReactTable } from '@tanstack/react-table'
 import {
   ArrowDown,
@@ -13,6 +14,7 @@ import {
   MoreVertical,
   Pencil,
   Plus,
+  ReceiptText,
   ShieldCheck,
   Trash2,
   User,
@@ -991,6 +993,14 @@ export function UsersPage() {
             >
               {t('common.cancel')}
             </Button>
+            {editTarget && (
+              <Button asChild variant="ghost" className="sm:me-auto">
+                <Link to="/admin/billing" search={{ userId: editTarget.id }}>
+                  <ReceiptText className="size-4" />
+                  <span>{t('users.actions.billing')}</span>
+                </Link>
+              </Button>
+            )}
             {editTarget && (
               <Button
                 disabled={!editDetailLoaded || !editDisplayName.trim() || saveEditMutation.isPending}

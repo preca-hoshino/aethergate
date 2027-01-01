@@ -1,5 +1,6 @@
 //! Axum HTTP router assembly combining Open API, Panel REST/WS, Subscriptions, and SPA assets.
 
+pub mod billing;
 pub mod open;
 pub mod panel;
 pub mod ws;
@@ -29,6 +30,10 @@ fn build_settings_and_system_router() -> Router<AppState> {
             get(panel::get_mihomo_template).put(panel::update_mihomo_template),
         )
         .route("/settings/footer", put(panel::update_site_footer))
+        .route(
+            "/settings/billing-payment",
+            get(billing::get_billing_settings).put(billing::update_billing_settings),
+        )
         .route(
             "/mihomo/rules",
             get(panel::get_mihomo_rules).put(panel::update_mihomo_rules),
@@ -129,7 +134,59 @@ fn build_panel_api_router() -> Router<AppState> {
             "/portal/subscriptions",
             get(panel::get_portal_subscriptions),
         )
+        .merge(build_billing_router())
         .merge(build_settings_and_system_router())
+}
+
+/// Builds the billing statement, checkout, and payment callback sub-router.
+fn build_billing_router() -> Router<AppState> {
+    Router::new()
+        .route("/billing/statements", get(billing::list_my_statements))
+        .route("/billing/statements/{id}", get(billing::get_my_statement))
+        .route(
+            "/billing/statements/{id}/checkout",
+            post(billing::create_checkout),
+        )
+        .route(
+            "/billing/payments/{out_trade_no}",
+            get(billing::get_payment),
+        )
+        .route(
+            "/billing/payment-methods",
+            get(billing::list_payment_methods),
+        )
+        .route(
+            "/billing/admin/statements",
+            get(billing::admin_list_statements),
+        )
+        .route(
+            "/billing/admin/statements/issue",
+            post(billing::admin_issue_month),
+        )
+        .route(
+            "/billing/admin/statements/{id}",
+            get(billing::admin_get_statement),
+        )
+        .route(
+            "/billing/admin/statements/{id}/payments",
+            post(billing::admin_record_payment),
+        )
+        .route(
+            "/billing/admin/statements/{id}/adjust",
+            post(billing::admin_adjust_statement),
+        )
+        .route(
+            "/billing/admin/statements/{id}/void",
+            post(billing::admin_void_statement),
+        )
+        .route(
+            "/billing/admin/payments/{id}/confirm",
+            post(billing::admin_confirm_payment),
+        )
+        .route(
+            "/payments/notify/fastspring",
+            post(billing::fastspring_notify),
+        )
 }
 
 /// Builds the complete Axum router with middleware layers.
