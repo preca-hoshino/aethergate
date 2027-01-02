@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -50,7 +50,7 @@ pub struct FastSpringSession {
     /// Active currency code.
     pub currency: String,
     /// Session expiry timestamp.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_session_expiry")]
     pub expires: Option<DateTime<Utc>>,
     /// Checkout URLs object.
     #[serde(rename = "checkoutUrls", default)]
@@ -58,6 +58,22 @@ pub struct FastSpringSession {
     /// Cart totals object.
     #[serde(default)]
     pub cart: Option<FastSpringCart>,
+}
+
+/// Parse Sessions v2 timestamps as UTC when the timezone is omitted.
+/// Preserve explicit offsets and reject malformed expiration times.
+fn deserialize_session_expiry<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|value| {
+            value
+                .parse::<DateTime<Utc>>()
+                .or_else(|_| value.parse::<NaiveDateTime>().map(|date| date.and_utc()))
+                .map_err(serde::de::Error::custom)
+        })
+        .transpose()
 }
 
 /// Checkout URLs returned by `FastSpring`.
@@ -446,6 +462,21 @@ mod tests {
         assert!(validate_order_amount(event, "CNY", 200_000).is_err());
         assert!(validate_order_amount(event, "CNY", 100_000).is_err());
         assert!(validate_order_amount(event, "USD", 123_400).is_err());
+    }
+
+    #[test]
+    fn session_expiry_accepts_utc_with_or_without_offset() -> anyhow::Result<()> {
+        let expected = "2027-01-03T10:30:50.123Z".parse::<DateTime<Utc>>()?;
+        for value in [
+            "2027-01-03T10:30:50.123",
+            "2027-01-03T10:30:50.123Z",
+            "2027-01-03T18:30:50.123+08:00",
+        ] {
+            assert_eq!(deserialize_session_expiry(json!(value))?, Some(expected));
+        }
+        assert_eq!(deserialize_session_expiry(json!(null))?, None);
+        assert!(deserialize_session_expiry(json!("invalid")).is_err());
+        Ok(())
     }
 
     #[test]
