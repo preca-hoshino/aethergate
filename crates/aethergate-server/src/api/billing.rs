@@ -39,22 +39,9 @@ pub struct CreateCheckoutRequest {
     pub provider: String,
 }
 
-/// Request body for recording a manual payment as an administrator.
+/// Request body for marking a statement as paid manually.
 #[derive(Debug, Deserialize)]
 pub struct RecordPaymentRequest {
-    /// Optional amount in currency units; defaults to the outstanding balance.
-    #[serde(default)]
-    pub amount: Option<f64>,
-    /// Optional audit note.
-    #[serde(default)]
-    pub note: Option<String>,
-}
-
-/// Request body for manually adjusting a statement total.
-#[derive(Debug, Deserialize)]
-pub struct AdjustStatementRequest {
-    /// New total amount in currency units.
-    pub total: f64,
     /// Optional audit note.
     #[serde(default)]
     pub note: Option<String>,
@@ -212,7 +199,7 @@ pub async fn admin_issue_month(
 /// `POST /api/v1/billing/admin/statements/{id}/payments`
 ///
 /// # Errors
-/// Returns `400`/`404`/`409` when the payment cannot be recorded.
+/// Returns `400`/`404`/`409` when the statement cannot be marked as paid.
 pub async fn admin_record_payment(
     State(state): State<AppState>,
     AdminUser(admin): AdminUser,
@@ -221,7 +208,7 @@ pub async fn admin_record_payment(
 ) -> AppResult<Json<StatementDetailDto>> {
     let note = req.note.as_deref().map(str::trim).filter(|s| !s.is_empty());
     Ok(Json(
-        service::admin_record_payment(&state, admin.id, statement_id, req.amount, note).await?,
+        service::admin_record_payment(&state, admin.id, statement_id, note).await?,
     ))
 }
 
@@ -236,22 +223,6 @@ pub async fn admin_confirm_payment(
 ) -> AppResult<Json<PaymentDto>> {
     Ok(Json(
         service::admin_confirm_payment(&state, admin.id, payment_id).await?,
-    ))
-}
-
-/// `POST /api/v1/billing/admin/statements/{id}/adjust`
-///
-/// # Errors
-/// Returns `400`/`404` when the statement cannot be adjusted.
-pub async fn admin_adjust_statement(
-    State(state): State<AppState>,
-    AdminUser(admin): AdminUser,
-    Path(statement_id): Path<Uuid>,
-    Json(req): Json<AdjustStatementRequest>,
-) -> AppResult<Json<StatementDetailDto>> {
-    let note = req.note.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    Ok(Json(
-        service::admin_adjust_statement(&state, admin.id, statement_id, req.total, note).await?,
     ))
 }
 

@@ -3,10 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import {
   Ban,
-  CircleDollarSign,
+  CheckCircle2,
   Eye,
   MoreVertical,
-  Pencil,
   RefreshCw,
   X,
 } from 'lucide-react'
@@ -24,24 +23,13 @@ import { DataTable, DataTableColumnHeader, type DataTableFilterConfig } from '@/
 import { UserSummaryCell } from '@/components/entity-summary-cell'
 import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
 
 function buildMonthOptions(): string[] {
   const now = new Date()
@@ -61,12 +49,7 @@ export function BillingAdminPage() {
   const userFilter = search.userId
   const [monthFilter, setMonthFilter] = useState<string>('all')
   const [detailId, setDetailId] = useState<string | null>(null)
-  const [recordTarget, setRecordTarget] = useState<AdminBillingStatement | null>(null)
-  const [recordAmount, setRecordAmount] = useState('')
-  const [recordNote, setRecordNote] = useState('')
-  const [adjustTarget, setAdjustTarget] = useState<AdminBillingStatement | null>(null)
-  const [adjustAmount, setAdjustAmount] = useState('')
-  const [adjustNote, setAdjustNote] = useState('')
+  const [payTarget, setPayTarget] = useState<AdminBillingStatement | null>(null)
   const [voidTarget, setVoidTarget] = useState<AdminBillingStatement | null>(null)
 
   const monthOptions = useMemo(() => buildMonthOptions(), [])
@@ -86,36 +69,15 @@ export function BillingAdminPage() {
     refetchIntervalInBackground: false,
   })
 
-  const recordMutation = useMutation({
-    mutationFn: (payload: { id: string; amount: number; note: string }) =>
-      api.post(`/api/v1/billing/admin/statements/${payload.id}/payments`, {
-        amount: payload.amount,
-        note: payload.note.trim() || undefined,
-      }),
+  const markPaidMutation = useMutation({
+    mutationFn: (id: string) =>
+      api.post(`/api/v1/billing/admin/statements/${id}/payments`, {}),
     onSuccess: () => {
-      setRecordTarget(null)
+      setPayTarget(null)
       void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
       void queryClient.invalidateQueries({ queryKey: ['billing-statement'] })
       void queryClient.invalidateQueries({ queryKey: ['billing-statements'] })
-      toast.success(t('billingAdmin.recordDialog.successToast'))
-    },
-    onError: (err: Error) => {
-      toast.error(err.message)
-    },
-  })
-
-  const adjustMutation = useMutation({
-    mutationFn: (payload: { id: string; total: number; note: string }) =>
-      api.post(`/api/v1/billing/admin/statements/${payload.id}/adjust`, {
-        total: payload.total,
-        note: payload.note.trim() || undefined,
-      }),
-    onSuccess: () => {
-      setAdjustTarget(null)
-      void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
-      void queryClient.invalidateQueries({ queryKey: ['billing-statement'] })
-      void queryClient.invalidateQueries({ queryKey: ['billing-statements'] })
-      toast.success(t('billingAdmin.adjustDialog.successToast'))
+      toast.success(t('billingAdmin.markPaid.successToast'))
     },
     onError: (err: Error) => {
       toast.error(err.message)
@@ -136,19 +98,6 @@ export function BillingAdminPage() {
       toast.error(err.message)
     },
   })
-
-  const openRecordDialog = (statement: AdminBillingStatement) => {
-    const outstanding = Math.max(0, statement.total_cost - statement.paid_cost)
-    setRecordAmount(outstanding.toFixed(2))
-    setRecordNote('')
-    setRecordTarget(statement)
-  }
-
-  const openAdjustDialog = (statement: AdminBillingStatement) => {
-    setAdjustAmount(statement.total_cost.toFixed(2))
-    setAdjustNote('')
-    setAdjustTarget(statement)
-  }
 
   const columns = useMemo<ColumnDef<AdminBillingStatement>[]>(
     () => [
@@ -251,7 +200,7 @@ export function BillingAdminPage() {
         header: () => <div className="text-right">{t('common.actions')}</div>,
         cell: ({ row }) => {
           const statement = row.original
-          const canRecord = statement.status !== 'void' && statement.total_cost > statement.paid_cost
+          const canPay = statement.status !== 'void' && statement.total_cost > statement.paid_cost
           const canVoid = statement.status !== 'void' && statement.paid_cost <= 0
           return (
             <div className="flex justify-end">
@@ -261,7 +210,7 @@ export function BillingAdminPage() {
                     <MoreVertical className="size-4" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-40">
+                <DropdownMenuContent align="end" className="w-36">
                   <DropdownMenuItem
                     onClick={() => {
                       setDetailId(statement.id)
@@ -271,22 +220,13 @@ export function BillingAdminPage() {
                     <span>{t('billingAdmin.actions.details')}</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    disabled={!canRecord}
+                    disabled={!canPay}
                     onClick={() => {
-                      openRecordDialog(statement)
+                      setPayTarget(statement)
                     }}
                   >
-                    <CircleDollarSign className="size-4" />
-                    <span>{t('billingAdmin.actions.recordPayment')}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={statement.status === 'void'}
-                    onClick={() => {
-                      openAdjustDialog(statement)
-                    }}
-                  >
-                    <Pencil className="size-4" />
-                    <span>{t('billingAdmin.actions.adjust')}</span>
+                    <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t('billingAdmin.actions.markPaid')}</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
@@ -326,7 +266,7 @@ export function BillingAdminPage() {
     [t],
   )
 
-  const recordOutstanding = recordTarget ? Math.max(0, recordTarget.total_cost - recordTarget.paid_cost) : 0
+  const payOutstanding = payTarget ? Math.max(0, payTarget.total_cost - payTarget.paid_cost) : 0
 
   return (
     <div className="space-y-6">
@@ -404,157 +344,29 @@ export function BillingAdminPage() {
         adminMode
       />
 
-      <Dialog
-        open={recordTarget !== null}
+      <ConfirmDialog
+        open={payTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRecordTarget(null)
+          if (!open) setPayTarget(null)
         }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t('billingAdmin.recordDialog.title')}</DialogTitle>
-            <DialogDescription>
-              {recordTarget
-                ? t('billingAdmin.recordDialog.desc', {
-                    name: recordTarget.display_name,
-                    month: formatStatMonth(recordTarget.stat_month),
-                    outstanding: formatCurrencyAmount(recordOutstanding),
-                  })
-                : ''}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-record-amount">{t('billingAdmin.recordDialog.amount')}</Label>
-              <Input
-                id="billing-record-amount"
-                type="number"
-                min={0.01}
-                step={0.01}
-                value={recordAmount}
-                onChange={(e) => {
-                  setRecordAmount(e.target.value)
-                }}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-record-note">{t('billingAdmin.recordDialog.note')}</Label>
-              <Textarea
-                id="billing-record-note"
-                rows={3}
-                value={recordNote}
-                onChange={(e) => {
-                  setRecordNote(e.target.value)
-                }}
-                placeholder={t('billingAdmin.recordDialog.notePlaceholder')}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setRecordTarget(null)
-              }}
-            >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              type="button"
-              disabled={recordMutation.isPending || !recordTarget}
-              onClick={() => {
-                if (!recordTarget) return
-                const amount = Number(recordAmount)
-                if (!Number.isFinite(amount) || amount <= 0) {
-                  toast.error(t('billingAdmin.recordDialog.invalidAmount'))
-                  return
-                }
-                recordMutation.mutate({ id: recordTarget.id, amount, note: recordNote })
-              }}
-            >
-              {t('billingAdmin.recordDialog.confirmBtn')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={adjustTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setAdjustTarget(null)
+        title={t('billingAdmin.markPaid.title')}
+        desc={
+          payTarget
+            ? t('billingAdmin.markPaid.desc', {
+                name: payTarget.display_name,
+                month: formatStatMonth(payTarget.stat_month),
+                outstanding: formatCurrencyAmount(payOutstanding),
+              })
+            : ''
+        }
+        confirmText={t('billingAdmin.markPaid.confirmBtn')}
+        isLoading={markPaidMutation.isPending}
+        handleConfirm={() => {
+          if (payTarget) {
+            markPaidMutation.mutate(payTarget.id)
+          }
         }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t('billingAdmin.adjustDialog.title')}</DialogTitle>
-            <DialogDescription>
-              {adjustTarget
-                ? t('billingAdmin.adjustDialog.desc', {
-                    name: adjustTarget.display_name,
-                    month: formatStatMonth(adjustTarget.stat_month),
-                    paid: formatCurrencyAmount(adjustTarget.paid_cost),
-                  })
-                : ''}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-adjust-amount">{t('billingAdmin.adjustDialog.amount')}</Label>
-              <Input
-                id="billing-adjust-amount"
-                type="number"
-                min={0}
-                step={0.01}
-                value={adjustAmount}
-                onChange={(e) => {
-                  setAdjustAmount(e.target.value)
-                }}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-adjust-note">{t('billingAdmin.adjustDialog.note')}</Label>
-              <Textarea
-                id="billing-adjust-note"
-                rows={3}
-                value={adjustNote}
-                onChange={(e) => {
-                  setAdjustNote(e.target.value)
-                }}
-                placeholder={t('billingAdmin.adjustDialog.notePlaceholder')}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setAdjustTarget(null)
-              }}
-            >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              type="button"
-              disabled={adjustMutation.isPending || !adjustTarget}
-              onClick={() => {
-                if (!adjustTarget) return
-                const total = Number(adjustAmount)
-                if (!Number.isFinite(total) || total < 0) {
-                  toast.error(t('billingAdmin.adjustDialog.invalidAmount'))
-                  return
-                }
-                adjustMutation.mutate({ id: adjustTarget.id, total, note: adjustNote })
-              }}
-            >
-              {t('billingAdmin.adjustDialog.confirmBtn')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      />
 
       <ConfirmDialog
         open={voidTarget !== null}

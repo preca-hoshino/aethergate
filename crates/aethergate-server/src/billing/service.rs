@@ -1199,7 +1199,7 @@ pub async fn record_audit(
     Ok(())
 }
 
-/// Records an offline/manual payment for a statement as an administrator.
+/// Marks a statement as paid in full with a manual settlement record.
 ///
 /// # Errors
 /// Returns `400`/`404`/`409` for invalid state, or a database error.
@@ -1207,7 +1207,6 @@ pub async fn admin_record_payment(
     state: &AppState,
     admin_id: Uuid,
     statement_id: Uuid,
-    amount: Option<f64>,
     note: Option<&str>,
 ) -> AppResult<StatementDetailDto> {
     let mut tx = state.db.begin().await?;
@@ -1229,16 +1228,7 @@ pub async fn admin_record_payment(
     if outstanding <= 0 {
         return Err(AppError::Conflict("statement is already paid".to_owned()));
     }
-    let amount_units = match amount {
-        Some(value) => to_units(value),
-        None => outstanding,
-    };
-    if amount_units <= 0 || amount_units > outstanding {
-        return Err(AppError::BadRequest(
-            "payment amount must be greater than zero and not exceed the outstanding balance"
-                .to_owned(),
-        ));
-    }
+    let amount_units = outstanding;
 
     let payment_id = Uuid::new_v4();
     let out_trade_no = format!("MN{}", Uuid::new_v4().simple());
@@ -1354,123 +1344,6 @@ pub async fn admin_confirm_payment(
 
     let row = load_payment_by_id(state, payment_id).await?;
     Ok(payment_to_dto(&row))
-}
-
-/// Computes the statement status after a manual total adjustment.
-#[must_use]
-fn status_after_adjust(total_units: i64, paid_units: i64) -> &'static str {
-    if total_units <= 0 {
-        "void"
-    } else if paid_units >= total_units {
-        "paid"
-    } else if paid_units > 0 {
-        "partial"
-    } else {
-        "pending"
-    }
-}
-
-/// Manually overrides a statement total as an administrator and records an adjustment line.
-///
-/// # Errors
-/// Returns `400`/`404` when the statement cannot be adjusted, or a database error.
-pub async fn admin_adjust_statement(
-    state: &AppState,
-    admin_id: Uuid,
-    statement_id: Uuid,
-    total: f64,
-    note: Option<&str>,
-) -> AppResult<StatementDetailDto> {
-    if !total.is_finite() || total < 0.0 || total > 1_000_000.0 {
-        return Err(AppError::BadRequest(
-            "adjusted total must be a finite number between 0 and 1,000,000".to_owned(),
-        ));
-    }
-    let new_total_units = to_units(total);
-
-    let mut tx = state.db.begin().await?;
-    let locked: Option<(i64, i64, i64, String)> = sqlx::query_as(
-        r"
-        SELECT traffic_units, fixed_units, paid_units, status
-        FROM billing_statements
-        WHERE id = $1
-        FOR UPDATE
-        ",
-    )
-    .bind(statement_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (traffic_units, fixed_units, paid_units, status) =
-        locked.ok_or_else(|| AppError::NotFound("statement not found".to_owned()))?;
-    if status == "void" && new_total_units > 0 {
-        return Err(AppError::BadRequest(
-            "cannot adjust a voided statement".to_owned(),
-        ));
-    }
-    if new_total_units < paid_units {
-        return Err(AppError::BadRequest(
-            "adjusted total cannot be less than the amount already paid".to_owned(),
-        ));
-    }
-
-    let adjustment_units = new_total_units
-        .saturating_sub(traffic_units)
-        .saturating_sub(fixed_units);
-    sqlx::query(
-        "DELETE FROM billing_statement_items WHERE statement_id = $1 AND kind = 'adjustment'",
-    )
-    .bind(statement_id)
-    .execute(&mut *tx)
-    .await?;
-    if adjustment_units != 0 {
-        let label = note
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Manual adjustment");
-        let label: String = label.chars().take(120).collect();
-        sqlx::query(
-            r"
-            INSERT INTO billing_statement_items
-                (statement_id, kind, node_id, node_name, quantity, unit_price, amount_units)
-            VALUES ($1, 'adjustment', NULL, $2, 0, 0, $3)
-            ",
-        )
-        .bind(statement_id)
-        .bind(label)
-        .bind(adjustment_units)
-        .execute(&mut *tx)
-        .await?;
-    }
-    let next_status = status_after_adjust(new_total_units, paid_units);
-    sqlx::query(
-        r"
-        UPDATE billing_statements
-        SET total_units = $2, status = $3, updated_at = NOW()
-        WHERE id = $1
-        ",
-    )
-    .bind(statement_id)
-    .bind(new_total_units)
-    .bind(next_status)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-
-    record_audit(
-        state,
-        Some(admin_id),
-        "billing.statement.adjust",
-        "billing_statement",
-        Some(&statement_id.to_string()),
-        json!({
-            "new_total_units": new_total_units,
-            "adjustment_units": adjustment_units,
-            "note": note,
-        }),
-    )
-    .await?;
-
-    load_statement_detail(state, statement_id, None).await
 }
 
 /// Voids a statement that has no recorded payments.
@@ -2093,14 +1966,6 @@ mod tests {
         };
         let due = due_at_for(jan, chrono_tz::Asia::Shanghai);
         assert_eq!(due.to_rfc3339(), "2027-02-14T16:00:00+00:00");
-    }
-
-    #[test]
-    fn adjusted_total_status_matches_paid_balance() {
-        assert_eq!(status_after_adjust(0, 0), "void");
-        assert_eq!(status_after_adjust(100, 0), "pending");
-        assert_eq!(status_after_adjust(100, 40), "partial");
-        assert_eq!(status_after_adjust(100, 100), "paid");
     }
 
     #[test]

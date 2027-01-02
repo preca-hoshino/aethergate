@@ -172,10 +172,6 @@ fn build_billing_router() -> Router<AppState> {
             post(billing::admin_record_payment),
         )
         .route(
-            "/billing/admin/statements/{id}/adjust",
-            post(billing::admin_adjust_statement),
-        )
-        .route(
             "/billing/admin/statements/{id}/void",
             post(billing::admin_void_statement),
         )
