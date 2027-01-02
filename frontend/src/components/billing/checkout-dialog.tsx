@@ -1,351 +1,241 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowLeftRight,
   Banknote,
+  ChevronRight,
   CreditCard,
   ExternalLink,
   Globe,
   Loader2,
-  RefreshCw,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { formatStatMonth, isStatementPayable } from '@/lib/billing'
+import { formatStatMonth, isActivePayment, isStatementPayable, providerLabel } from '@/lib/billing'
 import { formatCurrencyAmount } from '@/lib/formatters'
-import type {
-  BillingCheckoutResponse,
-  BillingPayment,
-  BillingPaymentMethods,
-  BillingStatementDetail,
-} from '@/types/api'
-import { PaymentStatusBadge, StatementStatusBadges } from '@/components/billing/statement-status-badge'
+import type { BillingCheckoutResponse, BillingPaymentMethods, BillingStatementDetail } from '@/types/api'
 import { CurrencyCode } from '@/components/currency-code'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-
-type CheckoutView =
-  | { kind: 'none' }
-  | { kind: 'manual'; payment: BillingPayment; instructions: string }
-  | { kind: 'redirect'; payment: BillingPayment; checkoutUrl: string }
-
-const EMPTY_PAYMENTS: BillingPayment[] = []
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/skeleton'
+import { BillingLoadError } from './billing-load-error'
+import { PaymentStatusBadge, StatementStatusBadges } from './statement-status-badge'
 
 interface CheckoutDialogProps {
-  statementId: string | null
+  statementId: string
   onOpenChange: (open: boolean) => void
 }
 
-/**
- * Modal cashier dialog: shows the amount due, payment method buttons, and polling status.
- */
 export function CheckoutDialog({ statementId, onOpenChange }: CheckoutDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const open = statementId !== null
-  const [checkout, setCheckout] = useState<CheckoutView>({ kind: 'none' })
-  const [pollingTradeNo, setPollingTradeNo] = useState<string | null>(null)
-  const [hidePending, setHidePending] = useState(false)
-  const settledRef = useRef(false)
-
-  useEffect(() => {
-    if (!open) {
-      setCheckout({ kind: 'none' })
-      setPollingTradeNo(null)
-      setHidePending(false)
-      settledRef.current = false
-    }
-  }, [open])
-
-  const { data: detail, isLoading, refetch } = useQuery({
-    queryKey: ['billing-statement', 'user', statementId],
-    queryFn: () => api.get<BillingStatementDetail>(`/api/v1/billing/statements/${statementId ?? ''}`),
-    enabled: open,
-    refetchInterval: open ? 10_000 : false,
-    refetchIntervalInBackground: false,
+  const [choosing, setChoosing] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const settled = useRef(false)
+  const detailKey = ['billing-statement', 'user', statementId]
+  const detail = useQuery({
+    queryKey: detailKey,
+    queryFn: () => api.get<BillingStatementDetail>(`/api/v1/billing/statements/${statementId}`),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+    // The detail includes every payment. A manual settlement may expire the user's original attempt.
+    refetchInterval: ({ state }) => {
+      const bill = state.data
+      if (!bill || !isStatementPayable(bill.statement)) return false
+      return bill.payments.some(isActivePayment) ? 3000 : false
+    },
   })
-
-  const { data: methods } = useQuery({
+  const methods = useQuery({
     queryKey: ['billing-payment-methods'],
     queryFn: () => api.get<BillingPaymentMethods>('/api/v1/billing/payment-methods'),
-    enabled: open,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
   })
-
-  const checkoutMutation = useMutation({
+  const checkout = useMutation({
     mutationFn: (provider: string) =>
-      api.post<BillingCheckoutResponse>(`/api/v1/billing/statements/${statementId ?? ''}/checkout`, {
-        provider,
-      }),
-    onSuccess: (res) => {
-      settledRef.current = false
-      setHidePending(false)
-      setPollingTradeNo(res.payment.out_trade_no)
-      if (res.mode === 'redirect' && res.checkout_url) {
-        setCheckout({ kind: 'redirect', payment: res.payment, checkoutUrl: res.checkout_url })
-        toast.success(t('billing.checkout.redirecting'))
-      } else {
-        setCheckout({
-          kind: 'manual',
-          payment: res.payment,
-          instructions: res.instructions ?? methods?.manual_instructions ?? '',
-        })
-        toast.success(t('billing.checkout.manualCreated'))
-      }
-      void queryClient.invalidateQueries({ queryKey: ['billing-statement', 'user', statementId] })
-    },
-    onError: (err: Error) => {
-      toast.error(err.message)
-    },
-  })
-
-  const statement = detail?.statement
-  const payments = detail?.payments ?? EMPTY_PAYMENTS
-  const payable = statement ? isStatementPayable(statement) : false
-  const currency = statement?.currency ?? 'CNY'
-  const pendingPayment = hidePending
-    ? undefined
-    : payments.find(
-        (payment) =>
-          (payment.status === 'created' || payment.status === 'pending') &&
-          new Date(payment.expires_at).getTime() > Date.now(),
-      )
-  const pollTarget = pollingTradeNo ?? pendingPayment?.out_trade_no ?? null
-
-  const { data: polledPayment } = useQuery({
-    queryKey: ['billing-payment', pollTarget],
-    queryFn: () => api.get<BillingPayment>(`/api/v1/billing/payments/${pollTarget ?? ''}`),
-    enabled: open && pollTarget !== null && !settledRef.current,
-    refetchInterval: 3000,
-    refetchIntervalInBackground: false,
-  })
-
-  useEffect(() => {
-    if (!open) return undefined
-    const shouldRefreshOnFocus = () => {
-      void refetch()
-      if (pollTarget) {
-        void queryClient.invalidateQueries({ queryKey: ['billing-payment', pollTarget] })
-      }
-    }
-    window.addEventListener('focus', shouldRefreshOnFocus)
-    return () => {
-      window.removeEventListener('focus', shouldRefreshOnFocus)
-    }
-  }, [open, pollTarget, queryClient, refetch])
-
-  useEffect(() => {
-    if (!polledPayment || settledRef.current) return
-    if (polledPayment.status === 'succeeded') {
-      settledRef.current = true
-      setPollingTradeNo(null)
-      toast.success(t('billing.checkout.paidToast'))
+      api.post<BillingCheckoutResponse>(`/api/v1/billing/statements/${statementId}/checkout`, { provider }),
+    onSuccess: async (response) => {
+      await queryClient.cancelQueries({ queryKey: detailKey })
+      queryClient.setQueryData<BillingStatementDetail>(detailKey, (previous) => {
+        if (!previous) return previous
+        const payment = {
+          ...response.payment,
+          checkout_url: response.checkout_url ?? response.payment.checkout_url,
+        }
+        return {
+          ...previous,
+          statement: { ...previous.statement, pending_payment: true },
+          payments: [payment, ...previous.payments.filter((item) => item.id !== payment.id)],
+        }
+      })
+      setSelectedId(response.payment.id)
+      setChoosing(false)
       void queryClient.invalidateQueries({ queryKey: ['billing-statements'] })
-      void queryClient.invalidateQueries({ queryKey: ['billing-statement'] })
-      onOpenChange(false)
-    }
-  }, [onOpenChange, polledPayment, queryClient, t])
+      void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+      void detail.refetch()
+    },
+  })
 
-  const activePayment =
-    polledPayment ?? (checkout.kind !== 'none' ? checkout.payment : pendingPayment ?? null)
-  const activeView: CheckoutView = !payable
-    ? { kind: 'none' }
-    : checkout.kind !== 'none'
-      ? checkout
-      : pendingPayment
-        ? pendingPayment.provider === 'manual'
-          ? { kind: 'manual', payment: pendingPayment, instructions: methods?.manual_instructions ?? '' }
-          : pendingPayment.checkout_url
-            ? { kind: 'redirect', payment: pendingPayment, checkoutUrl: pendingPayment.checkout_url }
-            : { kind: 'none' }
-        : { kind: 'none' }
-
-  const refreshPayment = () => {
-    void refetch()
-    if (pollTarget) {
-      void queryClient.invalidateQueries({ queryKey: ['billing-payment', pollTarget] })
-    }
-  }
-
-  const changeMethod = () => {
-    setHidePending(true)
-    setCheckout({ kind: 'none' })
-    setPollingTradeNo(null)
-  }
-
-  const outstanding = statement ? Math.max(0, statement.total_cost - statement.paid_cost) : 0
-  const fastspringEnabled = Boolean(
-    methods?.methods.find((method) => method.id === 'fastspring')?.enabled,
+  const statement = detail.data?.statement
+  const payments = detail.data?.payments ?? []
+  const available =
+    methods.data?.methods.filter(
+      (method) =>
+        method.enabled &&
+        method.configured &&
+        (method.id !== 'fastspring' || (statement?.amount_due ?? 0) >= 0.005),
+    ) ?? []
+  const attempts = payments.filter(
+    (payment) =>
+      payment.amount === statement?.amount_due &&
+      available.some((method) => method.id === payment.provider) &&
+      isActivePayment(payment),
   )
+  const active = choosing ? undefined : (attempts.find((payment) => payment.id === selectedId) ?? attempts[0])
+  const hasAlternative = available.some((method) => method.id !== active?.provider)
+  const instructions = checkout.data?.instructions?.trim() || methods.data?.manual_instructions.trim()
+  const last = payments[0]
+  const lastFailed = last?.status === 'failed' || last?.status === 'expired'
+  const hostedUrl = active?.checkout_url?.startsWith('https://') ? active.checkout_url : null
+  const canSwitch = active && (hasAlternative || (active.provider === 'fastspring' && !hostedUrl))
+
+  useEffect(() => {
+    if (!statement || isStatementPayable(statement) || settled.current) return
+    settled.current = true
+    if (statement.status === 'paid') toast.success(t('billing.checkout.paidToast'))
+    void queryClient.invalidateQueries({ queryKey: ['billing-statements'] })
+    void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
+    onOpenChange(false)
+  }, [statement, queryClient, onOpenChange, t])
+
+  const retry = () => {
+    void detail.refetch()
+    void methods.refetch()
+  }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85dvh] w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] flex-col gap-4 p-4 sm:max-w-lg sm:p-6">
-        <DialogHeader className="min-w-0 pr-10 text-left">
-          <DialogTitle className="flex min-w-0 items-center gap-2 leading-snug">
-            <CreditCard className="size-4 shrink-0" />
-            <span>{t('billing.checkout.title')}</span>
-            {statement && <StatementStatusBadges statement={statement} />}
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[85dvh] flex-col gap-5 p-5 sm:max-w-sm sm:p-6">
+        <DialogHeader className="min-w-0 flex-row flex-wrap items-center gap-2 pe-8 text-start">
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <CreditCard className="size-4" />
+            {t('billing.checkout.title')}
           </DialogTitle>
-          <DialogDescription>
-            {statement ? t('billing.checkout.subtitle', { month: formatStatMonth(statement.stat_month) }) : ''}
+          <DialogDescription className="font-mono text-xs">
+            {statement && formatStatMonth(statement.stat_month)}
           </DialogDescription>
         </DialogHeader>
-
-        {isLoading ? (
-          <div className="text-muted-foreground py-8 text-center text-sm">{t('common.loading')}</div>
-        ) : !statement ? (
-          <div className="text-muted-foreground rounded-md border py-8 text-center text-sm">
-            {t('billing.checkout.notFoundDesc')}
+        {detail.isLoading || methods.isLoading ? (
+          <div className="space-y-4">
+            <Skeleton className="h-24" />
+            <Skeleton className="h-12" />
           </div>
+        ) : !statement || !methods.data ? (
+          <BillingLoadError retry={retry} />
         ) : (
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
-            <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2.5">
-              <div className="flex items-baseline gap-2">
-                <span className="text-2xl font-bold tabular-nums">{formatCurrencyAmount(outstanding)}</span>
-                <CurrencyCode currency={currency} className="text-muted-foreground text-xs font-medium" />
+          <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-1">
+            <div className="bg-muted/40 space-y-1.5 rounded-lg border p-4 text-center">
+              <p className="text-muted-foreground text-xs">{t('billing.kpi.outstanding')}</p>
+              <div className="flex flex-wrap items-baseline justify-center gap-x-2">
+                <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                  {formatCurrencyAmount(statement.amount_due)}
+                </span>
+                <CurrencyCode currency={statement.currency} className="text-muted-foreground text-xs" />
               </div>
-              <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
-                {t('billing.columns.traffic')} {formatCurrencyAmount(statement.traffic_cost)} ·{' '}
-                {t('billing.columns.fixedFee')} {formatCurrencyAmount(statement.fixed_fee)}
-              </span>
             </div>
-
-            {payable && activeView.kind === 'none' && (
-              <div className="grid gap-2">
-                <button
-                  type="button"
-                  disabled={checkoutMutation.isPending || !methods?.manual_enabled}
-                  onClick={() => {
-                    checkoutMutation.mutate('manual')
-                  }}
-                  className="hover:border-primary/60 hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-3 rounded-md border p-3 text-start transition-colors"
-                >
-                  <div className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-md">
+            {detail.isError || methods.isError ? (
+              <BillingLoadError retry={retry} />
+            ) : !isStatementPayable(statement) ? (
+              <StatementStatusBadges statement={statement} />
+            ) : active ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  {active.provider === 'manual' ? (
                     <Banknote className="size-4" />
-                  </div>
-                  <div className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                    <span>{t('billing.detail.providers.manual')}</span>
-                    {!methods?.manual_enabled && <Badge variant="secondary">{t('common.disabled')}</Badge>}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={checkoutMutation.isPending || !fastspringEnabled}
-                  onClick={() => {
-                    checkoutMutation.mutate('fastspring')
-                  }}
-                  className="hover:border-primary/60 hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-3 rounded-md border p-3 text-start transition-colors"
-                >
-                  <div className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-md">
+                  ) : (
                     <Globe className="size-4" />
-                  </div>
-                  <div className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                    <span>{t('billing.detail.providers.fastspring')}</span>
-                    {!fastspringEnabled && <Badge variant="secondary">{t('common.disabled')}</Badge>}
-                  </div>
-                </button>
-              </div>
-            )}
-
-            {payable && checkoutMutation.isPending && (
-              <div className="text-muted-foreground flex items-center gap-2 text-xs">
-                <Loader2 className="size-3.5 animate-spin" />
-                <span>{t('common.loading')}</span>
-              </div>
-            )}
-
-            {payable && activeView.kind === 'manual' && (
-              <div className="space-y-3 rounded-md border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-medium">
-                    <Banknote className="size-4" />
-                    <span>{t('billing.detail.providers.manual')}</span>
-                  </div>
-                  {activePayment && <PaymentStatusBadge status={activePayment.status} />}
+                  )}
+                  <span>{providerLabel(active.provider, t)}</span>
+                  <PaymentStatusBadge status={active.status} provider={active.provider} />
+                  {canSwitch && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="ms-auto size-8"
+                      title={t('billing.checkout.changeMethod')}
+                      aria-label={t('billing.checkout.changeMethod')}
+                      onClick={() => {
+                        setChoosing(true)
+                      }}
+                    >
+                      <ArrowLeftRight />
+                    </Button>
+                  )}
                 </div>
-                {activeView.instructions.trim() ? (
-                  <p className="bg-muted/40 rounded-md border px-3 py-2 text-xs whitespace-pre-wrap">
-                    {activeView.instructions}
+                {active.provider === 'manual' ? (
+                  <p className="text-muted-foreground text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {instructions || t('billing.checkout.manualFallback')}
                   </p>
+                ) : hostedUrl ? (
+                  <Button asChild className="w-full">
+                    <a href={hostedUrl} target="_blank" rel="noopener noreferrer">
+                      {t('billing.checkout.openCheckout')}
+                      <ExternalLink />
+                    </a>
+                  </Button>
+                ) : active.status === 'created' ? (
+                  <Skeleton className="h-9 w-full" />
                 ) : (
-                  <p className="text-muted-foreground text-xs">{t('billing.checkout.manualFallback')}</p>
+                  <BillingLoadError retry={retry} />
                 )}
-                <div className="flex items-center gap-2">
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {lastFailed && !choosing && (
+                  <p role="status" className="text-muted-foreground text-xs">
+                    {t(`billing.detail.paymentStatus.${last.status}`)}
+                  </p>
+                )}
+                {available.length === 0 && (
+                  <p className="text-muted-foreground py-2 text-center text-sm">
+                    {t('billing.checkout.noMethods')}
+                  </p>
+                )}
+                {available.map(({ id }) => (
                   <Button
                     type="button"
                     variant="outline"
-                    size="icon"
-                    className="size-8"
-                    title={t('billing.checkout.refreshStatus')}
-                    aria-label={t('billing.checkout.refreshStatus')}
-                    onClick={refreshPayment}
-                  >
-                    <RefreshCw className="size-3.5" />
-                  </Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={changeMethod}>
-                    {t('billing.checkout.changeMethod')}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {payable && activeView.kind === 'redirect' && (
-              <div className="space-y-3 rounded-md border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-medium">
-                    <Globe className="size-4" />
-                    <span>{t('billing.detail.providers.fastspring')}</span>
-                  </div>
-                  {activePayment && <PaymentStatusBadge status={activePayment.status} />}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
+                    key={id}
+                    className="h-12 w-full justify-start gap-3 px-4"
+                    disabled={checkout.isPending}
                     onClick={() => {
-                      window.location.assign(activeView.checkoutUrl)
+                      const existing = attempts.find((p) => p.provider === id && isActivePayment(p))
+                      if (existing && (id === 'manual' || existing.checkout_url?.startsWith('https://'))) {
+                        setSelectedId(existing.id)
+                        setChoosing(false)
+                        return
+                      }
+                      checkout.mutate(id)
                     }}
                   >
-                    <ExternalLink className="size-4" />
-                    <span>{t('billing.checkout.openCheckout')}</span>
+                    {id === 'manual' ? <Banknote /> : <Globe />}
+                    {providerLabel(id, t)}
+                    {checkout.isPending && checkout.variables === id ? (
+                      <Loader2 className="ms-auto motion-safe:animate-spin" />
+                    ) : (
+                      <ChevronRight className="text-muted-foreground ms-auto" />
+                    )}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    title={t('billing.checkout.refreshStatus')}
-                    aria-label={t('billing.checkout.refreshStatus')}
-                    onClick={refreshPayment}
-                  >
-                    <RefreshCw className="size-3.5" />
-                  </Button>
-                  <Button type="button" variant="ghost" onClick={changeMethod}>
-                    {t('billing.checkout.changeMethod')}
-                  </Button>
-                </div>
+                ))}
               </div>
             )}
           </div>
         )}
-
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => {
-              onOpenChange(false)
-            }}
-          >
-            {t('common.done')}
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

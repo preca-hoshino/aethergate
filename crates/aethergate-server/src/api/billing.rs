@@ -34,6 +34,7 @@ pub struct AdminStatementsQuery {
 
 /// Request body for creating a checkout payment.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateCheckoutRequest {
     /// Provider identifier (`manual` or `fastspring`).
     pub provider: String,
@@ -41,6 +42,7 @@ pub struct CreateCheckoutRequest {
 
 /// Request body for marking a statement as paid manually.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordPaymentRequest {
     /// Optional audit note.
     #[serde(default)]
@@ -262,6 +264,65 @@ pub async fn fastspring_notify(
     Ok(StatusCode::OK)
 }
 
+/// Starts an isolated test checkout with no reference to any customer or bill.
+///
+/// # Errors
+/// Returns a configuration or provider error when no test session is available.
+pub async fn test_fastspring_checkout(
+    State(state): State<AppState>,
+    AdminUser(admin): AdminUser,
+) -> AppResult<Json<Value>> {
+    let mut fs = settings::load(&state).await?.fastspring;
+    if !fs.is_configured() {
+        return Err(crate::error::AppError::BadRequest(
+            "FastSpring is not configured".to_owned(),
+        ));
+    }
+    fs.live = false;
+    let test_id = Uuid::new_v4();
+    let request = fastspring::CreateSessionRequest {
+        out_trade_no: format!("TEST{}", test_id.simple()),
+        display_name: "Æthergate · Test".to_owned(),
+        amount_units: 100_000,
+        email: None,
+        display_name_user: String::new(),
+    };
+    let session = fastspring::create_checkout_session(&state, &fs, &request).await?;
+    service::record_audit(
+        &state,
+        Some(admin.id),
+        "billing.fastspring.test",
+        "billing_payment",
+        None,
+        json!({"test_id": test_id}),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "checkout_url": session.checkout_url, "id": test_id }),
+    ))
+}
+
+/// Returns whether the provider delivered a signed completion for a test checkout.
+///
+/// # Errors
+/// Returns a database error when the callback status cannot be queried.
+pub async fn test_fastspring_result(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let received: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM billing_webhook_events
+         WHERE provider = 'fastspring' AND processed_at IS NOT NULL AND received_at > NOW() - INTERVAL '1 day'
+           AND event_type = 'order.completed' AND payload->>'live' = 'false'
+           AND payload #>> '{data,tags,ag_out_trade_no}' = $1)",
+    )
+    .bind(format!("TEST{}", id.simple()))
+    .fetch_one(&state.db)
+    .await?;
+    Ok(Json(json!({ "received": received })))
+}
+
 /// `GET /api/v1/settings/billing-payment`
 ///
 /// # Errors
@@ -301,4 +362,19 @@ pub async fn update_billing_settings(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkout_and_manual_settlement_reject_amounts() {
+        assert!(
+            serde_json::from_str::<CreateCheckoutRequest>(r#"{"provider":"manual","amount":1}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<RecordPaymentRequest>(r#"{"amount":1}"#).is_err());
+        assert!(serde_json::from_str::<RecordPaymentRequest>("{}").is_ok());
+    }
 }

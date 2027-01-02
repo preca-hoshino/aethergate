@@ -1,344 +1,114 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { type ColumnDef } from '@tanstack/react-table'
-import { CalendarRange, CheckCircle2, Coins, Wallet } from 'lucide-react'
+import { CalendarDays, CircleCheck, Wallet } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api-client'
 import { formatStatMonth, isStatementPayable } from '@/lib/billing'
-import { formatCurrencyAmount, formatDateTime } from '@/lib/formatters'
+import { formatCurrencyAmount } from '@/lib/formatters'
 import type { BillingList, BillingStatement } from '@/types/api'
+import { BillingLoadError } from '@/components/billing/billing-load-error'
 import { CheckoutDialog } from '@/components/billing/checkout-dialog'
 import { StatementDetailSheet } from '@/components/billing/statement-detail-sheet'
-import { StatementStatusBadges } from '@/components/billing/statement-status-badge'
+import { StatementTable } from '@/components/billing/statement-table'
 import { CurrencyCode } from '@/components/currency-code'
-import { DataTable, DataTableColumnHeader, type DataTableFilterConfig } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 
-export function BillingPage() {
-  const { t, i18n } = useTranslation()
-  const [detailId, setDetailId] = useState<string | null>(null)
-  const [checkoutId, setCheckoutId] = useState<string | null>(null)
+const EMPTY: BillingStatement[] = []
 
-  const { data, isLoading } = useQuery({
+export function BillingPage() {
+  const { t } = useTranslation()
+  const [detail, setDetail] = useState<BillingStatement | null>(null)
+  const [checkoutId, setCheckoutId] = useState<string | null>(null)
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['billing-statements'],
     queryFn: () => api.get<BillingList>('/api/v1/billing/statements'),
     refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   })
-
-  const statements = data?.statements ?? []
-  const currentStatement = statements.find((statement) => statement.is_live)
-  const unpaidCount = statements.filter(
-    (statement) => statement.status === 'pending' || statement.status === 'partial',
-  ).length
-  const currency = data?.currency ?? 'CNY'
-
-  const columns = useMemo<ColumnDef<BillingStatement>[]>(
-    () => [
-      {
-        accessorKey: 'stat_month',
-        meta: { label: t('billing.columns.month') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('billing.columns.month')} />,
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-xs font-medium">{formatStatMonth(row.original.stat_month)}</span>
-            {row.original.is_live && (
-              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
-                {t('billing.status.live')}
-              </Badge>
-            )}
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'traffic_cost',
-        meta: { label: t('billing.columns.traffic') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('billing.columns.traffic')} />,
-        cell: ({ row }) => (
-          <span className="font-mono text-xs tabular-nums">{formatCurrencyAmount(row.original.traffic_cost)}</span>
-        ),
-      },
-      {
-        accessorKey: 'fixed_fee',
-        meta: { label: t('billing.columns.fixedFee') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('billing.columns.fixedFee')} />,
-        cell: ({ row }) => (
-          <span className="font-mono text-xs tabular-nums">{formatCurrencyAmount(row.original.fixed_fee)}</span>
-        ),
-      },
-      {
-        accessorKey: 'total_cost',
-        meta: { label: t('billing.columns.total') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('billing.columns.total')} />,
-        cell: ({ row }) => (
-          <span className="font-mono text-xs font-semibold tabular-nums">
-            {formatCurrencyAmount(row.original.total_cost)}{' '}
-            <span className="text-muted-foreground text-[11px] font-normal">{row.original.currency}</span>
-          </span>
-        ),
-      },
-      {
-        id: 'status',
-        accessorFn: (row) => row.status,
-        meta: { label: t('billing.columns.status') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('billing.columns.status')} />,
-        filterFn: (row, id, value: string[]) => value.includes(String(row.getValue(id))),
-        cell: ({ row }) => <StatementStatusBadges statement={row.original} />,
-      },
-      {
-        accessorKey: 'due_at',
-        meta: { label: t('billing.columns.dueDate') },
-        header: ({ column }) => <DataTableColumnHeader column={column} title={t('billing.columns.dueDate')} />,
-        cell: ({ row }) => (
-          <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
-            {formatDateTime(row.original.due_at, i18n.language)}
-          </span>
-        ),
-      },
-      {
-        id: 'actions',
-        enableSorting: false,
-        enableHiding: false,
-        header: () => <div className="text-right">{t('common.actions')}</div>,
-        cell: ({ row }) => {
-          const statement = row.original
-          const payable = isStatementPayable(statement)
-          return (
-            <div className="flex justify-end gap-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                onClick={() => {
-                  setDetailId(statement.id)
-                }}
-              >
-                {t('billing.actions.details')}
-              </Button>
-              {payable && (
-                <Button
-                  type="button"
-                  size="sm"
-                  className="h-7 px-2.5 text-xs"
-                  onClick={() => {
-                    setCheckoutId(statement.id)
-                  }}
-                >
-                  {t('billing.actions.pay')}
-                </Button>
-              )}
-            </div>
-          )
-        },
-      },
-    ],
-    [i18n.language, t],
-  )
-
-  const filters = useMemo<ReadonlyArray<DataTableFilterConfig>>(
-    () => [
-      {
-        columnId: 'status',
-        title: t('billing.columns.status'),
-        options: [
-          { label: t('billing.status.pending'), value: 'pending' },
-          { label: t('billing.status.partial'), value: 'partial' },
-          { label: t('billing.status.paid'), value: 'paid' },
-          { label: t('billing.status.void'), value: 'void' },
-          { label: t('billing.status.refunded'), value: 'refunded' },
-        ],
-      },
-    ],
-    [t],
-  )
-
-  if (isLoading) {
-    return (
-      <div className="space-y-6">
-        <Skeleton className="h-12 w-56" />
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Skeleton className="h-28 rounded-xl" />
-          <Skeleton className="h-28 rounded-xl" />
-          <Skeleton className="h-28 rounded-xl" />
-          <Skeleton className="h-28 rounded-xl" />
-        </div>
-        <Skeleton className="h-72 w-full rounded-xl" />
-      </div>
-    )
-  }
+  const statements = data?.statements ?? EMPTY
+  const current = statements.find((statement) => statement.is_live)
+  const unpaid = statements.filter(isStatementPayable).length
+  const stats = [
+    { label: t('billing.kpi.outstanding'), value: data?.outstanding_total, icon: Wallet, count: unpaid },
+    { label: t('billing.kpi.currentMonth'), value: current?.total_cost, icon: CalendarDays },
+    { label: t('billing.kpi.paid'), value: data?.paid_total, icon: CircleCheck },
+  ]
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t('billing.title')}</h1>
-        <p className="text-muted-foreground text-sm">{t('billing.subtitle')}</p>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">{t('billing.kpi.outstanding')}</CardTitle>
-            <Wallet className="text-muted-foreground size-4" />
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums">
-                {formatCurrencyAmount(data?.outstanding_total ?? 0)}
-              </span>
-              <CurrencyCode currency={currency} className="text-muted-foreground text-xs font-medium" />
-            </div>
-            <p className="text-muted-foreground mt-1 text-xs">
-              {t('billing.kpi.unpaidCount', { count: unpaidCount })}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">{t('billing.kpi.paid')}</CardTitle>
-            <CheckCircle2 className="text-muted-foreground size-4" />
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums">
-                {formatCurrencyAmount(data?.paid_total ?? 0)}
-              </span>
-              <CurrencyCode currency={currency} className="text-muted-foreground text-xs font-medium" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">{t('billing.kpi.currentMonth')}</CardTitle>
-            <Coins className="text-muted-foreground size-4" />
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold tabular-nums">
-                {formatCurrencyAmount(currentStatement?.total_cost ?? 0)}
-              </span>
-              <CurrencyCode currency={currency} className="text-muted-foreground text-xs font-medium" />
-            </div>
-            <p className="text-muted-foreground mt-1 text-xs tabular-nums">
-              {t('billing.kpi.currentMonthHint', {
-                traffic: formatCurrencyAmount(currentStatement?.traffic_cost ?? 0),
-                rent: formatCurrencyAmount(currentStatement?.fixed_fee ?? 0),
-              })}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">{t('billing.kpi.months')}</CardTitle>
-            <CalendarRange className="text-muted-foreground size-4" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold tabular-nums">{statements.length}</div>
-            {data?.registration_month && (
-              <p className="text-muted-foreground mt-1 text-xs tabular-nums">
-                {t('billing.kpi.since', { month: formatStatMonth(data.registration_month) })}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <DataTable
-        columns={columns}
-        data={statements}
-        isLoading={isLoading}
-        searchPlaceholder={t('billing.searchPlaceholder')}
-        filters={filters}
-        emptyMessage={t('billing.empty')}
-        initialPageSize={12}
-        pageSizeOptions={[12, 24, 36]}
-        initialSorting={[{ id: 'stat_month', desc: true }]}
-        defaultViewMode="table"
-        viewModeStorageKey="ag-view-mode-billing"
-        cardGridClassName="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
-        renderCard={(row) => {
-          const statement = row.original
-          const payable = isStatementPayable(statement)
-          return (
-            <Card className="flex flex-col justify-between gap-3 py-4">
-              <CardHeader className="flex flex-row items-center justify-between gap-2 px-4 pb-0">
-                <span className="font-mono text-sm font-semibold">{formatStatMonth(statement.stat_month)}</span>
-                <StatementStatusBadges statement={statement} />
-              </CardHeader>
-              <CardContent className="space-y-2 px-4 py-0 text-xs">
-                <div className="bg-muted/30 space-y-2 rounded-lg border px-3 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{t('billing.columns.traffic')}</span>
-                    <span className="font-mono tabular-nums">{formatCurrencyAmount(statement.traffic_cost)}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{t('billing.columns.fixedFee')}</span>
-                    <span className="font-mono tabular-nums">{formatCurrencyAmount(statement.fixed_fee)}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 border-t pt-2">
-                    <span className="font-medium">{t('billing.columns.total')}</span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {formatCurrencyAmount(statement.total_cost)} {statement.currency}
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h1 className="text-2xl font-bold tracking-tight">{t('nav.billing')}</h1>
+        {data && statements.length > 0 && (
+          <span className="text-muted-foreground font-mono text-xs tabular-nums">
+            {formatStatMonth(data.registration_month)} – {formatStatMonth(data.current_month)}
+          </span>
+        )}
+      </header>
+      {isError && (
+        <BillingLoadError
+          retry={() => {
+            void refetch()
+          }}
+        />
+      )}
+      {(isLoading || data) && (
+        <>
+          <Card className="grid grid-cols-2 gap-0 overflow-hidden py-0 @2xl/content:grid-cols-3">
+            {stats.map(({ label, value, icon: Icon, count }) => (
+              <div
+                key={label}
+                className="min-w-0 space-y-2 border-s p-4 first:col-span-2 first:border-s-0 first:border-b first:bg-muted/30 nth-2:border-s-0 @2xl/content:p-5 @2xl/content:first:col-span-1 @2xl/content:first:border-b-0 @2xl/content:nth-2:border-s"
+              >
+                <div className="text-muted-foreground flex min-h-5 items-center gap-2 text-sm font-medium">
+                  <Icon className="size-4 shrink-0" />
+                  {label}
+                  {count ? (
+                    <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
+                      {count}
+                    </Badge>
+                  ) : null}
+                </div>
+                {isLoading ? (
+                  <Skeleton className="h-8 w-24" />
+                ) : (
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <span className="text-xl font-semibold tracking-tight tabular-nums @2xl/content:text-2xl">
+                      {value == null ? '—' : formatCurrencyAmount(value)}
                     </span>
+                    {value != null && (
+                      <CurrencyCode currency={data?.currency} className="text-muted-foreground text-xs" />
+                    )}
                   </div>
-                </div>
-                <div className="text-muted-foreground flex items-center justify-between gap-2 font-mono text-[11px]">
-                  <span>{t('billing.columns.dueDate')}</span>
-                  <span className="tabular-nums">{formatDateTime(statement.due_at, i18n.language)}</span>
-                </div>
-              </CardContent>
-              <CardFooter className="flex items-center justify-end gap-2 border-t px-4 pt-3 pb-0">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8"
-                  onClick={() => {
-                    setDetailId(statement.id)
-                  }}
-                >
-                  {t('billing.actions.details')}
-                </Button>
-                {payable && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-8"
-                    onClick={() => {
-                      setCheckoutId(statement.id)
-                    }}
-                  >
-                    {t('billing.actions.pay')}
-                  </Button>
                 )}
-              </CardFooter>
-            </Card>
-          )
-        }}
-      />
-
+              </div>
+            ))}
+          </Card>
+          <StatementTable
+            data={statements}
+            isLoading={isLoading}
+            onDetails={setDetail}
+            onPay={setCheckoutId}
+          />
+        </>
+      )}
       <StatementDetailSheet
-        statementId={detailId}
+        statementId={detail?.id ?? null}
         onOpenChange={(open) => {
-          if (!open) setDetailId(null)
+          if (!open) setDetail(null)
         }}
-        onPay={(id) => {
-          setCheckoutId(id)
-        }}
+        onPay={setCheckoutId}
       />
-
-      <CheckoutDialog
-        statementId={checkoutId}
-        onOpenChange={(open) => {
-          if (!open) setCheckoutId(null)
-        }}
-      />
+      {checkoutId && (
+        <CheckoutDialog
+          key={checkoutId}
+          statementId={checkoutId}
+          onOpenChange={(open) => {
+            if (!open) setCheckoutId(null)
+          }}
+        />
+      )}
     </div>
   )
 }

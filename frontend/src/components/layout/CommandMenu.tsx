@@ -3,6 +3,7 @@ import { useNavigate } from '@tanstack/react-router'
 import {
   Activity,
   Boxes,
+  CreditCard,
   FileText,
   Languages,
   LayoutDashboard,
@@ -14,7 +15,7 @@ import {
   Settings,
   Sun,
   Users,
-  Wallet,
+  WalletCards,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { setAppLocale } from '@/i18n'
@@ -68,20 +69,20 @@ export function CommandMenu({ role = 'admin' }: CommandMenuProps) {
       ? [
           { label: t('command.items.portal'), to: '/portal', icon: Activity },
           { label: t('command.items.dataBoard'), to: '/data-board', icon: LineChart },
-          { label: t('command.items.billing'), to: '/billing', icon: ReceiptText },
+          { label: t('nav.billing'), to: '/billing', icon: ReceiptText },
           { label: t('command.items.overview'), to: '/', icon: LayoutDashboard },
           { label: t('command.items.nodes'), to: '/nodes', icon: Server },
           { label: t('command.items.nodeGroups'), to: '/node-groups', icon: Boxes },
           { label: t('command.items.rules'), to: '/rules', icon: Route },
           { label: t('command.items.users'), to: '/users', icon: Users },
-          { label: t('command.items.billingAdmin'), to: '/admin/billing', icon: Wallet },
+          { label: t('nav.billingAdmin'), to: '/admin/billing', icon: WalletCards },
           { label: t('command.items.auditLogs'), to: '/audit-logs', icon: FileText },
           { label: t('command.items.settings'), to: '/settings', icon: Settings },
         ]
       : [
           { label: t('command.items.portal'), to: '/portal', icon: Activity },
           { label: t('command.items.dataBoard'), to: '/data-board', icon: LineChart },
-          { label: t('command.items.billing'), to: '/billing', icon: ReceiptText },
+          { label: t('nav.billing'), to: '/billing', icon: ReceiptText },
         ]
 
   return (
@@ -113,6 +114,17 @@ export function CommandMenu({ role = 'admin' }: CommandMenuProps) {
                 </CommandItem>
               )
             })}
+            {role === 'admin' && (
+              <CommandItem
+                value={`${t('settings.sections.billing')} FastSpring /settings billing`}
+                onSelect={() => {
+                  runCommand(() => { void navigate({ to: '/settings', search: { section: 'billing' } }) })
+                }}
+              >
+                <CreditCard className="opacity-70" />
+                <span>{t('settings.sections.billing')}</span>
+              </CommandItem>
+            )}
           </CommandGroup>
 
           <CommandSeparator />

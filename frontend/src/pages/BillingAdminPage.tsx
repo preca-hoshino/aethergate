@@ -1,92 +1,114 @@
-import { useMemo, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ColumnDef } from '@tanstack/react-table'
-import {
-  Ban,
-  CheckCircle2,
-  Eye,
-  MoreVertical,
-  RefreshCw,
-  X,
-} from 'lucide-react'
-import { useNavigate, useSearch } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { Loader2, Settings2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
-import { formatStatMonth } from '@/lib/billing'
-import { formatCurrencyAmount, formatDateTime } from '@/lib/formatters'
-import type { AdminBillingStatement } from '@/types/api'
-import { ConfirmDialog } from '@/components/confirm-dialog'
+import { formatStatMonth, isStatementPayable } from '@/lib/billing'
+import type { AdminBillingStatement, BillingStatement, BillingStatementDetail } from '@/types/api'
+import { BillingLoadError } from '@/components/billing/billing-load-error'
 import { StatementDetailSheet } from '@/components/billing/statement-detail-sheet'
-import { StatementStatusBadges } from '@/components/billing/statement-status-badge'
-import { DataTable, DataTableColumnHeader, type DataTableFilterConfig } from '@/components/data-table'
-import { UserSummaryCell } from '@/components/entity-summary-cell'
+import { StatementTable } from '@/components/billing/statement-table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
-function buildMonthOptions(): string[] {
-  const now = new Date()
-  const months: string[] = []
-  for (let i = 0; i < 12; i += 1) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
-    months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
+const EMPTY: AdminBillingStatement[] = []
+
+function SettlementCheckbox({ statement }: { statement: AdminBillingStatement }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const submitting = useRef(false)
+  const paid = statement.status === 'paid'
+  const markPaid = useMutation({
+    mutationFn: () =>
+      api.post<BillingStatementDetail>(`/api/v1/billing/admin/statements/${statement.id}/payments`, {}),
+    onSuccess: (detail) => {
+      queryClient.setQueryData(['billing-statement', 'admin', statement.id], detail)
+      queryClient.setQueriesData<AdminBillingStatement[]>(
+        { queryKey: ['billing-admin-statements'] },
+        (rows) => rows?.map((row) => (row.id === statement.id ? { ...row, ...detail.statement } : row)),
+      )
+      toast.success(t('billingAdmin.markPaidSuccess'))
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] }),
+        queryClient.invalidateQueries({ queryKey: ['billing-statement'] }),
+        queryClient.invalidateQueries({ queryKey: ['billing-statements'] }),
+      ])
+    },
+  })
+  const label = paid ? t('billing.status.paid') : t('billingAdmin.actions.markPaid')
+  if (!paid && !isStatementPayable(statement)) return <span className="text-muted-foreground">—</span>
+  if (markPaid.isPending && !paid) {
+    return (
+      <Loader2 className="size-4 motion-safe:animate-spin" role="status" aria-label={t('common.saving')} />
+    )
   }
-  return months
+  return (
+    <Checkbox
+      className="relative size-4.5 touch-manipulation after:absolute after:-inset-2 disabled:data-[state=checked]:opacity-100"
+      title={label}
+      aria-label={`${label} · ${statement.display_name} · ${formatStatMonth(statement.stat_month)}`}
+      checked={paid}
+      disabled={paid || markPaid.isPending}
+      onCheckedChange={(checked) => {
+        if (checked !== true || submitting.current || paid) return
+        submitting.current = true
+        markPaid.mutate(undefined, {
+          onSettled: () => {
+            submitting.current = false
+          },
+        })
+      }}
+    />
+  )
+}
+
+function renderSettlement(statement: AdminBillingStatement) {
+  return <SettlementCheckbox statement={statement} />
+}
+
+function buildMonthOptions() {
+  const now = new Date()
+  return Array.from({ length: 12 }, (_, offset) => {
+    const date = new Date(now.getFullYear(), now.getMonth() - offset, 1)
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+  })
 }
 
 export function BillingAdminPage() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const search = useSearch({ from: '/admin/billing' })
-  const userFilter = search.userId
-  const [monthFilter, setMonthFilter] = useState<string>('all')
-  const [detailId, setDetailId] = useState<string | null>(null)
-  const [payTarget, setPayTarget] = useState<AdminBillingStatement | null>(null)
+  const navigate = useNavigate({ from: '/admin/billing' })
+  const { userId, month } = useSearch({ from: '/admin/billing' })
+  const [detail, setDetail] = useState<BillingStatement | null>(null)
   const [voidTarget, setVoidTarget] = useState<AdminBillingStatement | null>(null)
-
-  const monthOptions = useMemo(() => buildMonthOptions(), [])
-
-  const { data: statements = [], isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['billing-admin-statements', monthFilter, userFilter ?? ''],
+  const {
+    data: statements = EMPTY,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: ['billing-admin-statements', month, userId],
     queryFn: () => {
       const params = new URLSearchParams()
-      if (monthFilter !== 'all') params.set('month', monthFilter)
-      if (userFilter) params.set('user_id', userFilter)
+      if (month) params.set('month', month)
+      if (userId) params.set('user_id', userId)
       const qs = params.toString()
-      return api.get<AdminBillingStatement[]>(
-        qs ? `/api/v1/billing/admin/statements?${qs}` : '/api/v1/billing/admin/statements',
-      )
+      return api.get<AdminBillingStatement[]>(`/api/v1/billing/admin/statements${qs ? `?${qs}` : ''}`)
     },
     refetchInterval: 15_000,
-    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   })
-
-  const markPaidMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/api/v1/billing/admin/statements/${id}/payments`, {}),
-    onSuccess: () => {
-      setPayTarget(null)
-      void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
-      void queryClient.invalidateQueries({ queryKey: ['billing-statement'] })
-      void queryClient.invalidateQueries({ queryKey: ['billing-statements'] })
-      toast.success(t('billingAdmin.markPaid.successToast'))
-    },
-    onError: (err: Error) => {
-      toast.error(err.message)
-    },
-  })
-
   const voidMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/api/v1/billing/admin/statements/${id}/void`, {}),
+    mutationFn: (id: string) => api.post(`/api/v1/billing/admin/statements/${id}/void`, {}),
     onSuccess: () => {
       setVoidTarget(null)
       void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
@@ -94,280 +116,96 @@ export function BillingAdminPage() {
       void queryClient.invalidateQueries({ queryKey: ['billing-statements'] })
       toast.success(t('billingAdmin.voidConfirm.successToast'))
     },
-    onError: (err: Error) => {
-      toast.error(err.message)
+    onError: (error) => {
+      toast.error(error.message)
     },
   })
-
-  const columns = useMemo<ColumnDef<AdminBillingStatement>[]>(
-    () => [
-      {
-        id: 'user',
-        accessorFn: (row) => `${row.display_name} ${row.email ?? ''} ${row.proxy_username}`,
-        meta: { label: t('billingAdmin.columns.user') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.user')} />
-        ),
-        cell: ({ row }) => (
-          <UserSummaryCell
-            displayName={row.original.display_name}
-            email={row.original.email}
-            avatarUrl={row.original.avatar_url}
-          />
-        ),
-      },
-      {
-        accessorKey: 'stat_month',
-        meta: { label: t('billingAdmin.columns.month') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.month')} />
-        ),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium">{formatStatMonth(row.original.stat_month)}</span>
-        ),
-      },
-      {
-        accessorKey: 'traffic_cost',
-        meta: { label: t('billingAdmin.columns.traffic') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.traffic')} />
-        ),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs tabular-nums">
-            {formatCurrencyAmount(row.original.traffic_cost)}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'fixed_fee',
-        meta: { label: t('billingAdmin.columns.fixedFee') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.fixedFee')} />
-        ),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs tabular-nums">{formatCurrencyAmount(row.original.fixed_fee)}</span>
-        ),
-      },
-      {
-        accessorKey: 'total_cost',
-        meta: { label: t('billingAdmin.columns.total') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.total')} />
-        ),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs font-semibold tabular-nums">
-            {formatCurrencyAmount(row.original.total_cost)}{' '}
-            <span className="text-muted-foreground text-[11px] font-normal">{row.original.currency}</span>
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'paid_cost',
-        meta: { label: t('billingAdmin.columns.paid') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.paid')} />
-        ),
-        cell: ({ row }) => (
-          <span className="font-mono text-xs tabular-nums">{formatCurrencyAmount(row.original.paid_cost)}</span>
-        ),
-      },
-      {
-        id: 'status',
-        accessorFn: (row) => row.status,
-        meta: { label: t('billingAdmin.columns.status') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.status')} />
-        ),
-        filterFn: (row, id, value: string[]) => value.includes(String(row.getValue(id))),
-        cell: ({ row }) => <StatementStatusBadges statement={row.original} />,
-      },
-      {
-        accessorKey: 'due_at',
-        meta: { label: t('billingAdmin.columns.dueDate') },
-        header: ({ column }) => (
-          <DataTableColumnHeader column={column} title={t('billingAdmin.columns.dueDate')} />
-        ),
-        cell: ({ row }) => (
-          <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
-            {formatDateTime(row.original.due_at, i18n.language)}
-          </span>
-        ),
-      },
-      {
-        id: 'actions',
-        enableSorting: false,
-        enableHiding: false,
-        header: () => <div className="text-right">{t('common.actions')}</div>,
-        cell: ({ row }) => {
-          const statement = row.original
-          const canPay = statement.status !== 'void' && statement.total_cost > statement.paid_cost
-          const canVoid = statement.status !== 'void' && statement.paid_cost <= 0
-          return (
-            <div className="flex justify-end">
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label={t('common.actions')}>
-                    <MoreVertical className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-36">
-                  <DropdownMenuItem
-                    onClick={() => {
-                      setDetailId(statement.id)
-                    }}
-                  >
-                    <Eye className="size-4" />
-                    <span>{t('billingAdmin.actions.details')}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={!canPay}
-                    onClick={() => {
-                      setPayTarget(statement)
-                    }}
-                  >
-                    <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t('billingAdmin.actions.markPaid')}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    disabled={!canVoid}
-                    onClick={() => {
-                      setVoidTarget(statement)
-                    }}
-                  >
-                    <Ban className="size-4" />
-                    <span>{t('billingAdmin.actions.void')}</span>
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          )
-        },
-      },
-    ],
-    [i18n.language, t],
-  )
-
-  const filters = useMemo<ReadonlyArray<DataTableFilterConfig>>(
-    () => [
-      {
-        columnId: 'status',
-        title: t('billingAdmin.columns.status'),
-        options: [
-          { label: t('billing.status.pending'), value: 'pending' },
-          { label: t('billing.status.partial'), value: 'partial' },
-          { label: t('billing.status.paid'), value: 'paid' },
-          { label: t('billing.status.void'), value: 'void' },
-          { label: t('billing.status.refunded'), value: 'refunded' },
-        ],
-      },
-    ],
-    [t],
-  )
-
-  const payOutstanding = payTarget ? Math.max(0, payTarget.total_cost - payTarget.paid_cost) : 0
+  const months = buildMonthOptions()
+  if (month && !months.includes(month)) months.push(month)
+  const owner = statements.find((row) => row.id === detail?.id)
+  const settingsLabel = t('settings.sections.billing')
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t('billingAdmin.title')}</h1>
-          <p className="text-muted-foreground text-sm">{t('billingAdmin.subtitle')}</p>
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-bold tracking-tight">{t('nav.billingAdmin')}</h1>
+          {userId && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 max-w-48 gap-1 rounded-full px-2 text-xs"
+              title={t('table.clearFilters')}
+              aria-label={t('table.clearFilters')}
+              onClick={() => {
+                void navigate({ search: { month } })
+              }}
+            >
+              <span className="truncate">
+                {statements[0]?.display_name ?? t('billingAdmin.columns.user')}
+              </span>
+              <X className="size-3.5" />
+            </Button>
+          )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={monthFilter} onValueChange={setMonthFilter}>
-            <SelectTrigger className="w-36 font-mono text-xs" aria-label={t('billingAdmin.monthFilter')}>
+        <Button
+          asChild
+          variant="outline"
+          size="icon"
+          className="size-8"
+          title={settingsLabel}
+          aria-label={settingsLabel}
+        >
+          <Link to="/settings" search={{ section: 'billing' }}>
+            <Settings2 />
+          </Link>
+        </Button>
+      </header>
+      {isError && (
+        <BillingLoadError
+          retry={() => {
+            void refetch()
+          }}
+        />
+      )}
+      <StatementTable
+        data={statements}
+        isLoading={isLoading}
+        onDetails={setDetail}
+        onVoid={setVoidTarget}
+        renderSettlement={renderSettlement}
+        toolbar={
+          <Select
+            value={month ?? 'all'}
+            onValueChange={(value) => {
+              void navigate({ search: { userId, month: value === 'all' ? undefined : value } })
+            }}
+          >
+            <SelectTrigger
+              className="h-8 w-28 px-2 text-xs whitespace-nowrap tabular-nums sm:w-32 sm:px-3"
+              aria-label={t('billing.columns.month')}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('billingAdmin.allMonths')}</SelectItem>
-              {monthOptions.map((month) => (
-                <SelectItem key={month} value={month} className="font-mono text-xs">
-                  {month}
+              {months.map((period) => (
+                <SelectItem key={period} value={period} className="text-xs tabular-nums">
+                  {period}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            title={t('billing.refresh')}
-            aria-label={t('billing.refresh')}
-            disabled={isFetching}
-            onClick={() => {
-              void refetch()
-            }}
-          >
-            <RefreshCw className={isFetching ? 'size-4 animate-spin' : 'size-4'} />
-          </Button>
-        </div>
-      </div>
-
-      {userFilter && (
-        <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
-          <span className="font-mono text-xs">{statements[0]?.display_name ?? userFilter}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-6"
-            title={t('table.clearFilters')}
-            aria-label={t('table.clearFilters')}
-            onClick={() => {
-              void navigate({ to: '/admin/billing', search: {} })
-            }}
-          >
-            <X className="size-3.5" />
-          </Button>
-        </div>
-      )}
-
-      <DataTable
-        columns={columns}
-        data={statements}
-        isLoading={isLoading}
-        searchPlaceholder={t('billingAdmin.searchPlaceholder')}
-        filters={filters}
-        emptyMessage={t('billingAdmin.empty')}
-        initialPageSize={12}
-        pageSizeOptions={[12, 24, 36, 48]}
-        initialSorting={[{ id: 'stat_month', desc: true }]}
+        }
       />
-
       <StatementDetailSheet
-        statementId={detailId}
+        statementId={detail?.id ?? null}
         onOpenChange={(open) => {
-          if (!open) setDetailId(null)
+          if (!open) setDetail(null)
         }}
         adminMode
+        owner={owner}
       />
-
-      <ConfirmDialog
-        open={payTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setPayTarget(null)
-        }}
-        title={t('billingAdmin.markPaid.title')}
-        desc={
-          payTarget
-            ? t('billingAdmin.markPaid.desc', {
-                name: payTarget.display_name,
-                month: formatStatMonth(payTarget.stat_month),
-                outstanding: formatCurrencyAmount(payOutstanding),
-              })
-            : ''
-        }
-        confirmText={t('billingAdmin.markPaid.confirmBtn')}
-        isLoading={markPaidMutation.isPending}
-        handleConfirm={() => {
-          if (payTarget) {
-            markPaidMutation.mutate(payTarget.id)
-          }
-        }}
-      />
-
       <ConfirmDialog
         open={voidTarget !== null}
         onOpenChange={(open) => {
@@ -378,13 +216,11 @@ export function BillingAdminPage() {
           month: voidTarget ? formatStatMonth(voidTarget.stat_month) : '',
         })}
         desc={t('billingAdmin.voidConfirm.desc')}
-        confirmText={t('billingAdmin.voidConfirm.confirmBtn')}
+        confirmText={t('billingAdmin.actions.void')}
         destructive
         isLoading={voidMutation.isPending}
         handleConfirm={() => {
-          if (voidTarget) {
-            voidMutation.mutate(voidTarget.id)
-          }
+          if (voidTarget) voidMutation.mutate(voidTarget.id)
         }}
       />
     </div>

@@ -68,18 +68,19 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
   const text = await response.text();
   if (!response.ok) {
-    let parsed: ApiErrorBody | null = null;
+    let parsed: ApiErrorBody["error"] | null = null;
     try {
-      parsed = JSON.parse(text) as ApiErrorBody;
+      const payload = JSON.parse(text) as ApiErrorBody | ApiErrorBody["error"];
+      parsed = "error" in payload ? payload.error : payload;
     } catch {
       // Fallback to raw response text below
     }
     throw new ApiError(
       response.status,
-      parsed?.error.code ?? `HTTP_${response.status}`,
-      parsed?.error.message ?? (text || response.statusText),
-      parsed?.error.details,
-      parsed?.error.request_id
+      parsed?.code ?? `HTTP_${response.status}`,
+      parsed?.message ?? (text || response.statusText),
+      parsed?.details,
+      parsed?.request_id
     );
   }
 

@@ -213,8 +213,8 @@ export function PortalKpiGrid({ summary, onOpenSessions }: PortalKpiGridProps) {
               size="sm"
               className="text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 px-2.5 text-xs"
             >
-              <Link to="/billing">
-                <span>{t('portal.kpi.details')}</span>
+              <Link to="/billing" aria-label={t('nav.billing')}>
+                <span>{t('users.actions.billing')}</span>
                 <ArrowRight className="size-3.5" />
               </Link>
             </Button>

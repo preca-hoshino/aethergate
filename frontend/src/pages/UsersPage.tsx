@@ -994,10 +994,10 @@ export function UsersPage() {
               {t('common.cancel')}
             </Button>
             {editTarget && editTarget.proxy_enabled && (
-              <Button asChild variant="ghost" className="sm:me-auto">
-                <Link to="/admin/billing" search={{ userId: editTarget.id }}>
+              <Button asChild variant="ghost" size="icon" className="sm:me-auto">
+                <Link to="/admin/billing" search={{ userId: editTarget.id }}
+                  title={t('users.actions.billing')} aria-label={t('users.actions.billing')}>
                   <ReceiptText className="size-4" />
-                  <span>{t('users.actions.billing')}</span>
                 </Link>
               </Button>
             )}

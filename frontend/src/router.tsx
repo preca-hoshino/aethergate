@@ -86,6 +86,13 @@ const auditLogsRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings',
+  validateSearch: (search: Record<string, unknown>) => {
+    const section = search.section
+    if (section === 'billing' || section === 'mihomo' || section === 'appearance' || section === 'about') {
+      return { section } as const
+    }
+    return {}
+  },
   component: SettingsPage,
 })
 
@@ -104,8 +111,10 @@ const billingRoute = createRoute({
 const billingAdminRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin/billing',
-  validateSearch: (search: Record<string, unknown>): { userId?: string } =>
-    typeof search.userId === 'string' ? { userId: search.userId } : {},
+  validateSearch: (search: Record<string, unknown>): { userId?: string; month?: string } => ({
+    userId: typeof search.userId === 'string' ? search.userId : undefined,
+    month: typeof search.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(search.month) ? search.month : undefined,
+  }),
   component: BillingAdminPage,
 })
 

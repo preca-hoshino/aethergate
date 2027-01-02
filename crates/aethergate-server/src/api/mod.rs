@@ -35,6 +35,14 @@ fn build_settings_and_system_router() -> Router<AppState> {
             get(billing::get_billing_settings).put(billing::update_billing_settings),
         )
         .route(
+            "/settings/billing-payment/test",
+            post(billing::test_fastspring_checkout),
+        )
+        .route(
+            "/settings/billing-payment/test/{id}",
+            get(billing::test_fastspring_result),
+        )
+        .route(
             "/mihomo/rules",
             get(panel::get_mihomo_rules).put(panel::update_mihomo_rules),
         )

@@ -26,9 +26,6 @@ const CLOSED_THROUGH_KEY: &str = "billing_closed_through";
 /// Manual payment expiry window in days.
 const MANUAL_PAYMENT_TTL_DAYS: i64 = 30;
 
-/// Default `FastSpring` session expiry window when the API omits it.
-const FASTSPRING_FALLBACK_TTL_HOURS: i64 = 24;
-
 /// Due-date offset from the first day of the following month (14 days → the 15th).
 const DUE_DAY_OFFSET_DAYS: i64 = 14;
 
@@ -51,7 +48,7 @@ pub struct StatementRow {
     pub total_units: i64,
     /// Amount paid in integer billing units.
     pub paid_units: i64,
-    /// Statement status (`pending`, `partial`, `paid`, `void`, `refunded`).
+    /// Statement status (`pending`, `paid`, `void`, `refunded`).
     pub status: String,
     /// Payment due timestamp.
     pub due_at: DateTime<Utc>,
@@ -78,6 +75,8 @@ pub struct StatementDto {
     pub total_cost: f64,
     /// Amount paid in currency units.
     pub paid_cost: f64,
+    /// Exact amount required to settle this bill in a single payment.
+    pub amount_due: f64,
     /// Statement status.
     pub status: String,
     /// Payment due timestamp.
@@ -289,13 +288,47 @@ struct AdminStatementRow {
     pending_payment: bool,
 }
 
+impl StatementRow {
+    /// Only finalized past months can be collected, even from older clients.
+    fn is_issued(&self, current_month: NaiveDate) -> bool {
+        self.stat_month < current_month && self.closed_at.is_some()
+    }
+
+    /// Returns the collectible amount for totals and overdue status, excluding estimates.
+    fn amount_due(&self, current_month: NaiveDate) -> i64 {
+        if !self.is_issued(current_month) || matches!(self.status.as_str(), "void" | "paid") {
+            return 0;
+        }
+        self.total_units.saturating_sub(self.paid_units).max(0)
+    }
+
+    /// Checks that a payment can be started or recorded and returns the remaining units.
+    fn payable_balance(&self, current_month: NaiveDate) -> AppResult<i64> {
+        if !self.is_issued(current_month) {
+            return Err(AppError::Conflict(
+                "statement has not been issued".to_owned(),
+            ));
+        }
+        if self.status == "void" || self.total_units <= 0 {
+            return Err(AppError::BadRequest(
+                "statement has no amount due".to_owned(),
+            ));
+        }
+        let balance = self.amount_due(current_month);
+        if balance == 0 {
+            return Err(AppError::Conflict("statement is already paid".to_owned()));
+        }
+        Ok(balance)
+    }
+}
+
 /// Converts a stored statement row into its API DTO.
 fn statement_to_dto(
     row: &StatementRow,
     current_month: NaiveDate,
     pending_payment: bool,
 ) -> StatementDto {
-    let unpaid = matches!(row.status.as_str(), "pending" | "partial");
+    let due = row.amount_due(current_month);
     StatementDto {
         id: row.id,
         stat_month: row.stat_month,
@@ -304,26 +337,37 @@ fn statement_to_dto(
         fixed_fee: from_units(row.fixed_units),
         total_cost: from_units(row.total_units),
         paid_cost: from_units(row.paid_units),
+        amount_due: from_units(due),
         status: row.status.clone(),
         due_at: row.due_at,
         issued_at: row.issued_at,
         closed_at: row.closed_at,
         is_live: row.stat_month == current_month,
-        overdue: unpaid && row.due_at < Utc::now(),
-        pending_payment,
+        overdue: due > 0 && row.due_at < Utc::now(),
+        pending_payment: due > 0 && pending_payment,
     }
 }
 
 /// Converts a stored payment row into its API DTO.
 fn payment_to_dto(row: &PaymentRow) -> PaymentDto {
+    let expired =
+        matches!(row.status.as_str(), "created" | "pending") && row.expires_at <= Utc::now();
     PaymentDto {
         id: row.id,
         out_trade_no: row.out_trade_no.clone(),
         provider: row.provider.clone(),
         amount: from_units(row.amount_units),
         currency: row.currency.clone(),
-        status: row.status.clone(),
-        checkout_url: row.checkout_url.clone(),
+        status: if expired {
+            "expired".to_owned()
+        } else {
+            row.status.clone()
+        },
+        checkout_url: if !expired && row.status == "pending" {
+            row.checkout_url.clone()
+        } else {
+            None
+        },
         created_at: row.created_at,
         paid_at: row.paid_at,
         expires_at: row.expires_at,
@@ -422,11 +466,7 @@ pub async fn ensure_statement(
     } else {
         "void"
     };
-    let closed_at = if stat_month < current_month && breakdown.total_units == 0 {
-        Some(now)
-    } else {
-        None
-    };
+    let closed_at = (stat_month < current_month).then_some(now);
 
     let mut tx = state.db.begin().await?;
     let inserted: Option<Uuid> = sqlx::query_scalar(
@@ -494,8 +534,12 @@ async fn insert_zero_statement(
         .ok_or_else(|| AppError::NotFound("statement not found".to_owned()))
 }
 
-/// Refreshes an open, unpaid statement from current usage and pricing.
-async fn refresh_open_statement(state: &AppState, row: &StatementRow) -> AppResult<StatementRow> {
+/// Refreshes a live estimate or atomically freezes the final usage at rollover.
+async fn refresh_open_statement(
+    state: &AppState,
+    row: &StatementRow,
+    close: bool,
+) -> AppResult<StatementRow> {
     if row.closed_at.is_some() || row.paid_units > 0 {
         return Ok(row.clone());
     }
@@ -524,7 +568,9 @@ async fn refresh_open_statement(state: &AppState, row: &StatementRow) -> AppResu
             r"
             UPDATE billing_statements
             SET traffic_units = $2, fixed_units = $3, total_units = $4,
-                status = $5, updated_at = NOW()
+                status = $5, updated_at = NOW(),
+                closed_at = CASE WHEN $6 THEN NOW() ELSE NULL END,
+                issued_at = CASE WHEN $6 THEN NOW() ELSE issued_at END
             WHERE id = $1
             ",
         )
@@ -533,8 +579,19 @@ async fn refresh_open_statement(state: &AppState, row: &StatementRow) -> AppResu
         .bind(breakdown.fixed_units)
         .bind(breakdown.total_units)
         .bind(status)
+        .bind(close)
         .execute(&mut *tx)
         .await?;
+        if close {
+            sqlx::query(
+                "UPDATE billing_payments SET status = 'expired' WHERE statement_id = $1
+                 AND status IN ('created', 'pending') AND amount_units <> $2",
+            )
+            .bind(row.id)
+            .bind(breakdown.total_units)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     tx.commit().await?;
     load_statement_by_id(state, row.id).await
@@ -604,7 +661,7 @@ pub async fn list_user_statements(state: &AppState, user_id: Uuid) -> AppResult<
     for month in &months {
         if let Some(row) = by_month.get(month).cloned() {
             if *month == current_month && row.closed_at.is_none() && row.paid_units == 0 {
-                let refreshed = refresh_open_statement(state, &row).await?;
+                let refreshed = refresh_open_statement(state, &row, false).await?;
                 by_month.insert(*month, refreshed);
             }
             continue;
@@ -634,10 +691,7 @@ pub async fn list_user_statements(state: &AppState, user_id: Uuid) -> AppResult<
     let mut statements = Vec::with_capacity(months.len());
     for month in &months {
         if let Some(row) = by_month.get(month) {
-            if matches!(row.status.as_str(), "pending" | "partial") {
-                outstanding_units = outstanding_units
-                    .saturating_add(row.total_units.saturating_sub(row.paid_units));
-            }
+            outstanding_units = outstanding_units.saturating_add(row.amount_due(current_month));
             paid_units_total = paid_units_total.saturating_add(row.paid_units);
             statements.push(statement_to_dto(
                 row,
@@ -685,7 +739,7 @@ async fn load_statement_detail(
     let now = Utc::now();
     let current_month = month_for_timestamp(now, state.stats_tz);
     let row = if row.stat_month == current_month && row.closed_at.is_none() && row.paid_units == 0 {
-        refresh_open_statement(state, &row).await?
+        refresh_open_statement(state, &row, false).await?
     } else {
         row
     };
@@ -799,223 +853,129 @@ pub async fn create_checkout(
     statement_id: Uuid,
     provider: &str,
 ) -> AppResult<CheckoutDto> {
-    let detail_row = sqlx::query_as::<_, StatementRow>(
-        r"
-        SELECT id, user_id, stat_month, currency, traffic_units, fixed_units, total_units,
-               paid_units, status, due_at, issued_at, closed_at
-        FROM billing_statements
-        WHERE id = $1 AND user_id = $2
-        ",
+    let cfg = settings::load(state).await?;
+    let mut tx = state.db.begin().await?;
+    let statement = lock_statement(&mut tx, statement_id).await?;
+    if statement.user_id != user_id {
+        return Err(AppError::NotFound("statement not found".to_owned()));
+    }
+    let balance = statement.payable_balance(month_for_timestamp(Utc::now(), state.stats_tz))?;
+    let (prefix, status, ttl) = match provider {
+        "manual" if cfg.manual_enabled => {
+            ("MN", "pending", Duration::days(MANUAL_PAYMENT_TTL_DAYS))
+        }
+        "fastspring" if cfg.fastspring.is_available() => ("AG", "created", Duration::minutes(2)),
+        _ => {
+            return Err(AppError::BadRequest(
+                "payment method is unavailable".to_owned(),
+            ));
+        }
+    };
+    // Concurrent requests for the same bill and method share one payment attempt.
+    let existing = sqlx::query_as::<_, PaymentRow>(
+        "SELECT * FROM billing_payments WHERE statement_id = $1 AND provider = $2
+         AND status IN ('pending', 'created') AND expires_at > NOW() AND amount_units = $3
+         ORDER BY created_at DESC LIMIT 1",
     )
     .bind(statement_id)
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("statement not found".to_owned()))?;
-
-    if detail_row.status == "void" {
-        return Err(AppError::BadRequest(
-            "statement is void and cannot be paid".to_owned(),
-        ));
-    }
-    if detail_row.total_units > 0 && detail_row.paid_units >= detail_row.total_units {
-        return Err(AppError::Conflict("statement is already paid".to_owned()));
-    }
-    if detail_row.total_units <= 0 {
-        return Err(AppError::BadRequest(
-            "statement has no amount due".to_owned(),
-        ));
-    }
-    let outstanding_units = detail_row.total_units.saturating_sub(detail_row.paid_units);
-    let cfg = settings::load(state).await?;
-
-    match provider {
-        "manual" => {
-            if !cfg.manual_enabled {
-                return Err(AppError::BadRequest(
-                    "manual payment is disabled".to_owned(),
-                ));
-            }
-            create_manual_checkout(state, &detail_row, &cfg, outstanding_units).await
-        }
-        "fastspring" => {
-            if !cfg.fastspring.is_available() {
-                return Err(AppError::BadRequest(
-                    "FastSpring checkout is not configured".to_owned(),
-                ));
-            }
-            create_fastspring_checkout(state, user_id, &detail_row, &cfg, outstanding_units).await
-        }
-        other => Err(AppError::BadRequest(format!(
-            "unsupported payment provider: {other}"
-        ))),
-    }
-}
-
-/// Creates or reuses a pending manual payment attempt.
-async fn create_manual_checkout(
-    state: &AppState,
-    statement: &StatementRow,
-    cfg: &BillingPaymentSettings,
-    outstanding_units: i64,
-) -> AppResult<CheckoutDto> {
-    let existing = sqlx::query_as::<_, PaymentRow>(
-        r"
-        SELECT id, statement_id, user_id, provider, out_trade_no, amount_units, currency,
-               status, provider_session_id, provider_order_id, checkout_url, provider_trade_no,
-               expected_currency, expected_amount_units, raw_notify, created_at, paid_at, expires_at
-        FROM billing_payments
-        WHERE statement_id = $1 AND provider = 'manual'
-          AND status = 'pending' AND expires_at > NOW()
-        ORDER BY created_at DESC
-        LIMIT 1
-        ",
-    )
-    .bind(statement.id)
-    .fetch_optional(&state.db)
+    .bind(provider)
+    .bind(balance)
+    .fetch_optional(&mut *tx)
     .await?;
-
-    let row = if let Some(row) = existing {
-        if row.amount_units == outstanding_units {
-            row
-        } else {
-            sqlx::query("UPDATE billing_payments SET amount_units = $2 WHERE id = $1")
-                .bind(row.id)
-                .bind(outstanding_units)
-                .execute(&state.db)
-                .await?;
-            load_payment_by_id(state, row.id).await?
-        }
+    let needs_session = existing.is_none() && provider == "fastspring";
+    let payment = if let Some(row) = existing {
+        row
     } else {
-        let id = Uuid::new_v4();
-        let out_trade_no = format!("MN{}", Uuid::new_v4().simple());
-        let expires_at = Utc::now() + Duration::days(MANUAL_PAYMENT_TTL_DAYS);
-        sqlx::query(
+        sqlx::query_as::<_, PaymentRow>(
             r"
             INSERT INTO billing_payments
-                (id, statement_id, user_id, provider, out_trade_no, amount_units, currency,
-                 status, expires_at)
-            VALUES ($1, $2, $3, 'manual', $4, $5, $6, 'pending', $7)
+                (id, statement_id, user_id, provider, out_trade_no, amount_units, currency, status, expires_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *
             ",
         )
-        .bind(id)
-        .bind(statement.id)
-        .bind(statement.user_id)
-        .bind(&out_trade_no)
-        .bind(outstanding_units)
-        .bind(BILLING_CURRENCY)
-        .bind(expires_at)
-        .execute(&state.db)
-        .await?;
-        load_payment_by_id(state, id).await?
+        .bind(Uuid::new_v4())
+        .bind(statement_id)
+        .bind(user_id)
+        .bind(provider)
+        .bind(format!("{prefix}{}", Uuid::new_v4().simple()))
+        .bind(balance)
+        .bind(&statement.currency)
+        .bind(status)
+        .bind(Utc::now() + ttl)
+        .fetch_one(&mut *tx)
+        .await?
     };
-
+    // Release the statement lock before contacting FastSpring.
+    tx.commit().await?;
+    let payment = if needs_session {
+        create_fastspring_checkout(state, &statement, &cfg, &payment).await?
+    } else {
+        payment
+    };
+    let manual = provider == "manual";
     Ok(CheckoutDto {
-        payment: payment_to_dto(&row),
-        mode: "manual".to_owned(),
-        checkout_url: None,
-        instructions: Some(cfg.manual_instructions.clone()),
+        payment: payment_to_dto(&payment),
+        mode: if manual { "manual" } else { "redirect" }.to_owned(),
+        checkout_url: payment.checkout_url,
+        instructions: manual.then_some(cfg.manual_instructions),
     })
 }
 
-/// Creates a `FastSpring` hosted checkout session and records the payment attempt.
+/// Attaches a hosted checkout only while the reserved payment is still valid.
 async fn create_fastspring_checkout(
     state: &AppState,
-    user_id: Uuid,
     statement: &StatementRow,
     cfg: &BillingPaymentSettings,
-    outstanding_units: i64,
-) -> AppResult<CheckoutDto> {
+    payment: &PaymentRow,
+) -> AppResult<PaymentRow> {
+    let user_id = statement.user_id;
     let user_info: Option<(String, Option<String>)> =
         sqlx::query_as("SELECT display_name, email FROM users WHERE id = $1")
             .bind(user_id)
             .fetch_optional(&state.db)
             .await?;
-    let (display_name, email) = user_info.unwrap_or_else(|| (String::new(), None));
-
-    let payment_id = Uuid::new_v4();
-    let out_trade_no = format!("AG{}", Uuid::new_v4().simple());
-    let placeholder_expiry = Utc::now() + Duration::hours(1);
-    sqlx::query(
-        r"
-        INSERT INTO billing_payments
-            (id, statement_id, user_id, provider, out_trade_no, amount_units, currency,
-             status, expires_at)
-        VALUES ($1, $2, $3, 'fastspring', $4, $5, $6, 'created', $7)
-        ",
-    )
-    .bind(payment_id)
-    .bind(statement.id)
-    .bind(user_id)
-    .bind(&out_trade_no)
-    .bind(outstanding_units)
-    .bind(BILLING_CURRENCY)
-    .bind(placeholder_expiry)
-    .execute(&state.db)
-    .await?;
-
+    let (display_name, email) = user_info.unwrap_or_default();
+    let payment_id = payment.id;
     let request = fastspring::CreateSessionRequest {
-        out_trade_no: out_trade_no.clone(),
-        statement_id: statement.id.to_string(),
-        user_id: user_id.to_string(),
-        display_name: format!("{} {}", statement.currency, from_units(outstanding_units)),
-        amount_units: outstanding_units,
+        out_trade_no: payment.out_trade_no.clone(),
+        display_name: format!("Æthergate · {}", statement.stat_month.format("%Y-%m")),
+        amount_units: payment.amount_units,
         email,
         display_name_user: display_name,
     };
-
-    match fastspring::create_checkout_session(state, &cfg.fastspring, &request).await {
-        Ok(session) => {
-            let expires_at = if session.expires_at > Utc::now() {
-                session.expires_at
-            } else {
-                Utc::now() + Duration::hours(FASTSPRING_FALLBACK_TTL_HOURS)
-            };
-            sqlx::query(
-                r"
-                UPDATE billing_payments
-                SET status = 'pending',
-                    provider_session_id = $2,
-                    checkout_url = $3,
-                    expected_currency = $4,
-                    expected_amount_units = $5,
-                    currency = $4,
-                    expires_at = $6
-                WHERE id = $1
-                ",
-            )
-            .bind(payment_id)
-            .bind(&session.session_id)
-            .bind(&session.checkout_url)
-            .bind(&session.currency)
-            .bind(session.expected_amount_units)
-            .bind(expires_at)
-            .execute(&state.db)
-            .await?;
-
-            let row = load_payment_by_id(state, payment_id).await?;
-            Ok(CheckoutDto {
-                payment: payment_to_dto(&row),
-                mode: "redirect".to_owned(),
-                checkout_url: Some(session.checkout_url),
-                instructions: None,
-            })
-        }
+    let session = match fastspring::create_checkout_session(state, &cfg.fastspring, &request).await
+    {
+        Ok(session) => session,
         Err(err) => {
             sqlx::query(
-                r"
-                UPDATE billing_payments
-                SET status = 'failed', raw_notify = $2
-                WHERE id = $1
-                ",
+                "UPDATE billing_payments SET status = 'failed', raw_notify = $2
+                 WHERE id = $1 AND status = 'created'",
             )
             .bind(payment_id)
             .bind(json!({ "error": err.to_string() }))
             .execute(&state.db)
             .await?;
-            Err(err)
+            return Err(err);
         }
-    }
+    };
+    sqlx::query_as::<_, PaymentRow>(
+        r"
+        UPDATE billing_payments
+        SET status = 'pending', provider_session_id = $2, checkout_url = $3,
+            expected_currency = $4, expected_amount_units = $5, expires_at = $6
+        WHERE id = $1 AND status = 'created'
+        RETURNING *
+        ",
+    )
+    .bind(payment_id)
+    .bind(&session.session_id)
+    .bind(&session.checkout_url)
+    .bind(&session.currency)
+    .bind(session.expected_amount_units)
+    .bind(session.expires_at)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Conflict("statement is no longer payable".to_owned()))
 }
 
 /// Loads a payment row by primary key.
@@ -1139,38 +1099,34 @@ pub async fn admin_get_statement(
     load_statement_detail(state, statement_id, None).await
 }
 
-/// Recomputes a statement's paid total and status from its payment rows.
-async fn recompute_statement_status(
+/// Close every open attempt together with the bill, including competing checkouts.
+async fn expire_attempts(
     tx: &mut Transaction<'_, Postgres>,
     statement_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        r"
-        UPDATE billing_statements s
-        SET paid_units = LEAST(agg.paid_units, s.total_units),
-            status = CASE
-                WHEN s.status = 'void' THEN 'void'
-                WHEN s.total_units > 0 AND agg.paid_units >= s.total_units THEN 'paid'
-                WHEN agg.refunded_count > 0 THEN 'refunded'
-                WHEN agg.paid_units > 0 THEN 'partial'
-                WHEN s.total_units = 0 THEN 'void'
-                ELSE 'pending'
-            END,
-            updated_at = NOW()
-        FROM (
-            SELECT
-                COALESCE(SUM(amount_units) FILTER (WHERE status = 'succeeded'), 0)::bigint AS paid_units,
-                COUNT(*) FILTER (WHERE status = 'refunded')::bigint AS refunded_count
-            FROM billing_payments
-            WHERE statement_id = $1
-        ) agg
-        WHERE s.id = $1
-        ",
+        "UPDATE billing_payments SET status = 'expired'
+         WHERE statement_id = $1 AND status IN ('created', 'pending')",
     )
     .bind(statement_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// Called only after the receipt exactly matched the balance of the locked statement.
+async fn mark_paid(
+    tx: &mut Transaction<'_, Postgres>,
+    statement_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE billing_statements SET paid_units = total_units, status = 'paid', updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(statement_id)
+    .execute(&mut **tx)
+    .await?;
+    expire_attempts(tx, statement_id).await
 }
 
 /// Inserts an audit log entry with an optional actor.
@@ -1199,149 +1155,149 @@ pub async fn record_audit(
     Ok(())
 }
 
+/// Lock the statement before modifying any of its payments.
+async fn lock_statement(
+    tx: &mut Transaction<'_, Postgres>,
+    statement_id: Uuid,
+) -> AppResult<StatementRow> {
+    Ok(sqlx::query_as::<_, StatementRow>(
+        r"
+        SELECT id, user_id, stat_month, currency, traffic_units, fixed_units, total_units,
+               paid_units, status, due_at, issued_at, closed_at
+        FROM billing_statements WHERE id = $1 FOR UPDATE
+        ",
+    )
+    .bind(statement_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Confirm an existing offline request when available. A checked statement may also
+/// be settled directly, but an explicit confirmation must match its original request.
+async fn settle_manual(
+    state: &AppState,
+    admin_id: Uuid,
+    statement_id: Uuid,
+    requested_id: Option<Uuid>,
+    note: Option<&str>,
+) -> AppResult<Uuid> {
+    let mut tx = state.db.begin().await?;
+    let statement = lock_statement(&mut tx, statement_id).await?;
+    let amount_units =
+        statement.payable_balance(month_for_timestamp(Utc::now(), state.stats_tz))?;
+    let receipt = json!({ "note": note, "confirmed_by_admin_id": admin_id });
+    let pending = sqlx::query_scalar::<_, Uuid>(
+        r"
+        UPDATE billing_payments SET status = 'succeeded', paid_at = NOW(), raw_notify = $4
+        WHERE id = (
+            SELECT id FROM billing_payments
+            WHERE statement_id = $1 AND provider = 'manual' AND amount_units = $2
+              AND ($3::uuid IS NULL OR id = $3) AND status = 'pending' AND expires_at > NOW()
+            ORDER BY created_at DESC LIMIT 1 FOR UPDATE
+        ) RETURNING id
+        ",
+    )
+    .bind(statement_id)
+    .bind(amount_units)
+    .bind(requested_id)
+    .bind(&receipt)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let payment_id = if let Some(id) = pending {
+        id
+    } else {
+        if requested_id.is_some() {
+            return Err(AppError::Conflict(
+                "payment is no longer current".to_owned(),
+            ));
+        }
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r"
+            INSERT INTO billing_payments
+                (id, statement_id, user_id, provider, out_trade_no, amount_units, currency,
+                 status, paid_at, expires_at, raw_notify)
+            VALUES ($1, $2, $3, 'manual', $4, $5, $6, 'succeeded', NOW(), NOW(), $7)
+            ",
+        )
+        .bind(id)
+        .bind(statement_id)
+        .bind(statement.user_id)
+        .bind(format!("MN{}", Uuid::new_v4().simple()))
+        .bind(amount_units)
+        .bind(statement.currency)
+        .bind(receipt)
+        .execute(&mut *tx)
+        .await?;
+        id
+    };
+    mark_paid(&mut tx, statement_id).await?;
+    tx.commit().await?;
+
+    let (action, target, id) = if requested_id.is_some() {
+        (
+            "billing.payment.manual_confirm",
+            "billing_payment",
+            payment_id,
+        )
+    } else {
+        (
+            "billing.statement.manual_payment",
+            "billing_statement",
+            statement_id,
+        )
+    };
+    record_audit(
+        state,
+        Some(admin_id),
+        action,
+        target,
+        Some(&id.to_string()),
+        json!({ "statement_id": statement_id, "payment_id": payment_id, "amount_units": amount_units, "note": note }),
+    ).await?;
+    Ok(payment_id)
+}
+
 /// Marks a statement as paid in full with a manual settlement record.
 ///
 /// # Errors
-/// Returns `400`/`404`/`409` for invalid state, or a database error.
+/// Returns an error if the statement is not payable or the receipt cannot be recorded.
 pub async fn admin_record_payment(
     state: &AppState,
     admin_id: Uuid,
     statement_id: Uuid,
     note: Option<&str>,
 ) -> AppResult<StatementDetailDto> {
-    let mut tx = state.db.begin().await?;
-    let locked: Option<(i64, i64, String)> = sqlx::query_as(
-        "SELECT total_units, paid_units, status FROM billing_statements WHERE id = $1 FOR UPDATE",
-    )
-    .bind(statement_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (total_units, paid_units, status) =
-        locked.ok_or_else(|| AppError::NotFound("statement not found".to_owned()))?;
-
-    if status == "void" {
-        return Err(AppError::BadRequest(
-            "cannot record payment on a voided statement".to_owned(),
-        ));
-    }
-    let outstanding = total_units.saturating_sub(paid_units);
-    if outstanding <= 0 {
-        return Err(AppError::Conflict("statement is already paid".to_owned()));
-    }
-    let amount_units = outstanding;
-
-    let payment_id = Uuid::new_v4();
-    let out_trade_no = format!("MN{}", Uuid::new_v4().simple());
-    sqlx::query(
-        r"
-        INSERT INTO billing_payments
-            (id, statement_id, user_id, provider, out_trade_no, amount_units, currency,
-             status, paid_at, expires_at, raw_notify)
-        SELECT $1, s.id, s.user_id, 'manual', $2, $3, s.currency, 'succeeded', NOW(), NOW(), $4
-        FROM billing_statements s WHERE s.id = $5
-        ",
-    )
-    .bind(payment_id)
-    .bind(&out_trade_no)
-    .bind(amount_units)
-    .bind(json!({ "note": note, "recorded_by_admin_id": admin_id }))
-    .bind(statement_id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        r"
-        UPDATE billing_payments
-        SET status = 'expired'
-        WHERE statement_id = $1 AND status IN ('created', 'pending')
-        ",
-    )
-    .bind(statement_id)
-    .execute(&mut *tx)
-    .await?;
-
-    recompute_statement_status(&mut tx, statement_id).await?;
-    tx.commit().await?;
-
-    record_audit(
-        state,
-        Some(admin_id),
-        "billing.statement.manual_payment",
-        "billing_statement",
-        Some(&statement_id.to_string()),
-        json!({
-            "payment_id": payment_id,
-            "amount_units": amount_units,
-            "note": note,
-        }),
-    )
-    .await?;
-
+    settle_manual(state, admin_id, statement_id, None, note).await?;
     load_statement_detail(state, statement_id, None).await
 }
 
 /// Confirms a pending manual payment attempt as an administrator.
 ///
 /// # Errors
-/// Returns `400`/`404` when the payment cannot be confirmed, or a database error.
+/// Returns an error if the payment cannot be confirmed.
 pub async fn admin_confirm_payment(
     state: &AppState,
     admin_id: Uuid,
     payment_id: Uuid,
 ) -> AppResult<PaymentDto> {
-    let mut tx = state.db.begin().await?;
-    let locked: Option<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT statement_id, provider, status FROM billing_payments WHERE id = $1 FOR UPDATE",
-    )
-    .bind(payment_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (statement_id, provider, status) =
-        locked.ok_or_else(|| AppError::NotFound("payment not found".to_owned()))?;
-    if provider != "manual" {
+    let payment = load_payment_by_id(state, payment_id).await?;
+    if payment.provider != "manual" {
         return Err(AppError::BadRequest(
             "only manual payments can be confirmed".to_owned(),
         ));
     }
-    if status != "succeeded" {
-        if !matches!(status.as_str(), "pending" | "created") {
-            return Err(AppError::BadRequest("payment is not pending".to_owned()));
-        }
-        sqlx::query(
-            r"
-            UPDATE billing_payments
-            SET status = 'succeeded', paid_at = NOW(), raw_notify = $2
-            WHERE id = $1
-            ",
-        )
-        .bind(payment_id)
-        .bind(json!({ "confirmed_by_admin_id": admin_id }))
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            r"
-            UPDATE billing_payments
-            SET status = 'expired'
-            WHERE statement_id = $1 AND id <> $2 AND status IN ('created', 'pending')
-            ",
-        )
-        .bind(statement_id)
-        .bind(payment_id)
-        .execute(&mut *tx)
-        .await?;
-        recompute_statement_status(&mut tx, statement_id).await?;
+    if payment.status == "succeeded" {
+        return Ok(payment_to_dto(&payment));
     }
-    tx.commit().await?;
-
-    record_audit(
+    settle_manual(
         state,
-        Some(admin_id),
-        "billing.payment.manual_confirm",
-        "billing_payment",
-        Some(&payment_id.to_string()),
-        json!({ "statement_id": statement_id }),
+        admin_id,
+        payment.statement_id,
+        Some(payment_id),
+        None,
     )
     .await?;
-
     let row = load_payment_by_id(state, payment_id).await?;
     Ok(payment_to_dto(&row))
 }
@@ -1357,19 +1313,17 @@ pub async fn admin_void_statement(
     note: Option<&str>,
 ) -> AppResult<StatementDetailDto> {
     let mut tx = state.db.begin().await?;
-    let locked: Option<(i64, String)> = sqlx::query_as(
-        "SELECT paid_units, status FROM billing_statements WHERE id = $1 FOR UPDATE",
-    )
-    .bind(statement_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (paid_units, status) =
-        locked.ok_or_else(|| AppError::NotFound("statement not found".to_owned()))?;
-    if status == "void" {
+    let statement = lock_statement(&mut tx, statement_id).await?;
+    if !statement.is_issued(month_for_timestamp(Utc::now(), state.stats_tz)) {
+        return Err(AppError::Conflict(
+            "statement has not been issued".to_owned(),
+        ));
+    }
+    if statement.status == "void" {
         tx.commit().await?;
         return load_statement_detail(state, statement_id, None).await;
     }
-    if paid_units > 0 {
+    if statement.paid_units > 0 {
         return Err(AppError::BadRequest(
             "cannot void a statement with recorded payments".to_owned(),
         ));
@@ -1384,16 +1338,7 @@ pub async fn admin_void_statement(
     .bind(statement_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        r"
-        UPDATE billing_payments
-        SET status = 'expired'
-        WHERE statement_id = $1 AND status IN ('created', 'pending')
-        ",
-    )
-    .bind(statement_id)
-    .execute(&mut *tx)
-    .await?;
+    expire_attempts(&mut tx, statement_id).await?;
     tx.commit().await?;
 
     record_audit(
@@ -1433,22 +1378,47 @@ pub async fn issue_statements_for_month(
 
     let mut processed = 0_usize;
     for user_id in user_ids {
-        let row = ensure_statement(state, user_id, stat_month).await?;
-        if close && row.closed_at.is_none() {
-            sqlx::query(
-                r"
-                UPDATE billing_statements
-                SET closed_at = COALESCE(closed_at, NOW()), updated_at = NOW()
-                WHERE id = $1
-                ",
-            )
-            .bind(row.id)
-            .execute(&state.db)
-            .await?;
-        }
+        ensure_statement(state, user_id, stat_month).await?;
         processed += 1;
     }
+    if close {
+        close_estimates(state, stat_month).await?;
+    }
     Ok(processed)
+}
+
+/// Reprice only estimates created during the billed month. Older versions also
+/// left some historical snapshots open, including adjusted or paid statements.
+async fn close_estimates(state: &AppState, month: NaiveDate) -> AppResult<()> {
+    let (end, _) = month_utc_bounds(next_month(month), state.stats_tz);
+    sqlx::query(
+        r"
+        UPDATE billing_statements s SET closed_at = NOW(), updated_at = NOW()
+        WHERE stat_month = $1 AND closed_at IS NULL AND (
+            issued_at >= $2 OR paid_units > 0 OR status = 'refunded'
+            OR EXISTS (SELECT 1 FROM billing_statement_items i
+                       WHERE i.statement_id = s.id AND i.kind = 'adjustment')
+        )
+        ",
+    )
+    .bind(month)
+    .bind(end)
+    .execute(&state.db)
+    .await?;
+    let rows = sqlx::query_as::<_, StatementRow>(
+        r"
+        SELECT id, user_id, stat_month, currency, traffic_units, fixed_units, total_units,
+               paid_units, status, due_at, issued_at, closed_at
+        FROM billing_statements WHERE stat_month = $1 AND closed_at IS NULL
+        ",
+    )
+    .bind(month)
+    .fetch_all(&state.db)
+    .await?;
+    for row in rows {
+        refresh_open_statement(state, &row, true).await?;
+    }
+    Ok(())
 }
 
 /// Issues statements for an explicit month from the admin UI.
@@ -1526,6 +1496,17 @@ pub async fn run_billing_tick(state: &AppState) -> AppResult<()> {
         earliest.unwrap_or(prev_month)
     };
 
+    // Catch up snapshots backfilled after the close marker advanced.
+    let open_months = sqlx::query_scalar::<_, NaiveDate>(
+        "SELECT DISTINCT stat_month FROM billing_statements WHERE closed_at IS NULL AND stat_month < $1",
+    )
+    .bind(start_month.min(current_month))
+    .fetch_all(&state.db)
+    .await?;
+    for month in open_months {
+        close_estimates(state, month).await?;
+    }
+
     let mut cursor = start_month;
     while cursor <= prev_month {
         let processed = issue_statements_for_month(state, cursor, true).await?;
@@ -1563,57 +1544,52 @@ fn settled_payment_transition_allowed(status: &str) -> bool {
     matches!(status, "created" | "pending" | "failed" | "expired")
 }
 
-/// Settles a payment attempt and recomputes its statement status.
+/// Settles an external payment only if it covers exactly the locked balance.
 async fn settle_payment(
     state: &AppState,
-    payment_id: Uuid,
-    provider_order_id: Option<&str>,
-    raw_notify: Value,
-) -> AppResult<()> {
+    payment: &PaymentRow,
+    provider_order_id: &str,
+    raw_notify: &Value,
+) -> AppResult<bool> {
     let mut tx = state.db.begin().await?;
-    let locked: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT statement_id, status FROM billing_payments WHERE id = $1 FOR UPDATE",
+    let statement = lock_statement(&mut tx, payment.statement_id).await?;
+    let statement_id = statement.id;
+    let (status, units) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT status, amount_units FROM billing_payments WHERE id = $1 FOR UPDATE",
     )
-    .bind(payment_id)
-    .fetch_optional(&mut *tx)
+    .bind(payment.id)
+    .fetch_one(&mut *tx)
     .await?;
-    let (statement_id, status) =
-        locked.ok_or_else(|| AppError::NotFound("payment not found".to_owned()))?;
     if !settled_payment_transition_allowed(&status) {
         tx.commit().await?;
-        return Ok(());
+        return Ok(false);
     }
-
+    let due = statement.amount_due(month_for_timestamp(Utc::now(), state.stats_tz));
+    if units <= 0 || units != due {
+        tx.rollback().await?;
+        record_audit(
+            state,
+            None,
+            "billing.webhook.rejected",
+            "billing_payment",
+            Some(&payment.id.to_string()),
+            json!({ "reason": "statement_balance_mismatch", "due_units": due, "payment_units": units,
+                    "order_id": provider_order_id }),
+        ).await?;
+        return Ok(false);
+    }
     sqlx::query(
-        r"
-        UPDATE billing_payments
-        SET status = 'succeeded',
-            provider_order_id = COALESCE($2, provider_order_id),
-            paid_at = NOW(),
-            raw_notify = $3
-        WHERE id = $1
-        ",
+        "UPDATE billing_payments SET status = 'succeeded', provider_order_id = $2,
+         paid_at = NOW(), raw_notify = $3 WHERE id = $1",
     )
-    .bind(payment_id)
+    .bind(payment.id)
     .bind(provider_order_id)
     .bind(raw_notify)
     .execute(&mut *tx)
     .await?;
-
-    sqlx::query(
-        r"
-        UPDATE billing_payments
-        SET status = 'expired'
-        WHERE statement_id = $1 AND id <> $2 AND status IN ('created', 'pending')
-        ",
-    )
-    .bind(statement_id)
-    .bind(payment_id)
-    .execute(&mut *tx)
-    .await?;
-    recompute_statement_status(&mut tx, statement_id).await?;
+    mark_paid(&mut tx, statement_id).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Handles a verified `FastSpring` webhook request.
@@ -1701,6 +1677,10 @@ async fn dispatch_webhook_event(
     cfg: &BillingPaymentSettings,
     event: &WebhookEvent,
 ) -> AppResult<()> {
+    // Sandbox events are retained for the administrator's test receipt only.
+    if !event.live || event.data.get("live").and_then(Value::as_bool) == Some(false) {
+        return Ok(());
+    }
     match event.event_type.as_str() {
         "order.completed" => handle_order_completed(state, cfg, event).await,
         "order.failed" | "order.canceled" => handle_order_failed(state, cfg, event).await,
@@ -1749,7 +1729,7 @@ async fn handle_order_completed(
         return Ok(());
     }
 
-    if event.live != cfg.fastspring.live {
+    if !event.live || !cfg.fastspring.live {
         record_audit(
             state,
             None,
@@ -1762,38 +1742,37 @@ async fn handle_order_completed(
         return Ok(());
     }
 
-    let expected_currency = payment
-        .expected_currency
-        .clone()
-        .unwrap_or_else(|| payment.currency.clone());
-    let expected_units = payment
+    let expected = fastspring::checkout_units(payment.amount_units);
+    if payment
         .expected_amount_units
-        .unwrap_or(payment.amount_units);
-    if let Err(err) = fastspring::validate_order_amount(event, &expected_currency, expected_units) {
+        .is_some_and(|amount| amount != expected)
+        || payment
+            .expected_currency
+            .as_deref()
+            .is_some_and(|currency| !currency.eq_ignore_ascii_case(BILLING_CURRENCY))
+        || fastspring::validate_order_amount(event, BILLING_CURRENCY, expected).is_err()
+    {
         record_audit(
             state,
             None,
             "billing.webhook.rejected",
             "billing_payment",
             Some(&payment.id.to_string()),
-            json!({ "reason": err.to_string(), "out_trade_no": out_trade_no }),
+            json!({ "reason": "order_amount_or_currency_mismatch", "out_trade_no": out_trade_no }),
         )
         .await?;
-        tracing::warn!(%out_trade_no, error = %err, "FastSpring order validation failed");
+        tracing::warn!(%out_trade_no, "FastSpring order validation failed");
         return Ok(());
     }
 
-    let items = event
+    let product_matches = event
         .data
         .get("items")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let product_matches = items.iter().any(|item| {
-        item.get("product")
-            .and_then(Value::as_str)
-            .is_some_and(|product| product == cfg.fastspring.product_path)
-    });
+        .is_some_and(|items| {
+            matches!(items.as_slice(), [item] if item["product"] == cfg.fastspring.product_path
+            && item["quantity"].as_u64().unwrap_or(1) == 1)
+        });
     if !product_matches {
         record_audit(
             state,
@@ -1811,7 +1790,9 @@ async fn handle_order_completed(
         return Ok(());
     };
 
-    settle_payment(state, payment.id, Some(&order_id), event.data.clone()).await?;
+    if !settle_payment(state, &payment, &order_id, &event.data).await? {
+        return Ok(());
+    }
     record_audit(
         state,
         None,
@@ -1847,12 +1828,32 @@ async fn handle_order_failed(
     if !matches!(payment.status.as_str(), "created" | "pending") {
         return Ok(());
     }
-    sqlx::query("UPDATE billing_payments SET status = 'failed', raw_notify = $2 WHERE id = $1")
+    sqlx::query("UPDATE billing_payments SET status = 'failed', raw_notify = $2 WHERE id = $1 AND status IN ('created', 'pending')")
         .bind(payment.id)
         .bind(event.data.clone())
         .execute(&state.db)
         .await?;
     Ok(())
+}
+
+/// Resolve a refund by its original provider order, or by our merchant tag if no ID was supplied.
+async fn find_original_payment(
+    state: &AppState,
+    event: &WebhookEvent,
+) -> AppResult<Option<PaymentRow>> {
+    let order_id = fastspring::extract_return_order_id(event);
+    let tag = event
+        .data
+        .pointer("/original/tags/ag_out_trade_no")
+        .and_then(Value::as_str);
+    Ok(sqlx::query_as::<_, PaymentRow>(
+        "SELECT * FROM billing_payments WHERE provider = 'fastspring' AND status = 'succeeded'
+         AND (provider_order_id = $1 OR ($1::text IS NULL AND out_trade_no = $2))",
+    )
+    .bind(order_id)
+    .bind(tag)
+    .fetch_optional(&state.db)
+    .await?)
 }
 
 /// Handles a `return.created` refund webhook.
@@ -1861,46 +1862,12 @@ async fn handle_return_created(
     cfg: &BillingPaymentSettings,
     event: &WebhookEvent,
 ) -> AppResult<()> {
-    if event.live != cfg.fastspring.live {
+    if !event.live || !cfg.fastspring.live {
         return Ok(());
     }
-    let original_order_id = fastspring::extract_return_order_id(event);
-    let payment = if let Some(order_id) = original_order_id.as_deref() {
-        sqlx::query_as::<_, PaymentRow>(
-            r"
-            SELECT id, statement_id, user_id, provider, out_trade_no, amount_units, currency,
-                   status, provider_session_id, provider_order_id, checkout_url, provider_trade_no,
-                   expected_currency, expected_amount_units, raw_notify, created_at, paid_at, expires_at
-            FROM billing_payments
-            WHERE provider = 'fastspring' AND provider_order_id = $1
-            ",
-        )
-        .bind(order_id)
-        .fetch_optional(&state.db)
-        .await?
-    } else {
-        None
+    let Some(payment) = find_original_payment(state, event).await? else {
+        return Ok(());
     };
-
-    let payment = if let Some(row) = payment {
-        row
-    } else {
-        let Some(out_trade_no) = event
-            .data
-            .get("original")
-            .and_then(|original| original.get("tags"))
-            .and_then(|tags| tags.get("ag_out_trade_no"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-        else {
-            return Ok(());
-        };
-        let Some(row) = find_fastspring_payment_by_trade_no(state, &out_trade_no).await? else {
-            return Ok(());
-        };
-        row
-    };
-
     let total_return = event
         .data
         .get("totalReturn")
@@ -1912,26 +1879,44 @@ async fn handle_return_created(
         .get("original")
         .and_then(|original| original.get("total"))
         .and_then(Value::as_f64)
-        .map_or(payment.amount_units, to_units);
-    let refund_threshold = original_total_units.min(payment.amount_units);
-    let full_refund = total_return_units >= refund_threshold && refund_threshold > 0;
+        .map_or_else(
+            || fastspring::checkout_units(payment.amount_units),
+            to_units,
+        );
+    let full_refund = total_return_units >= original_total_units && original_total_units > 0;
 
     let mut tx = state.db.begin().await?;
     if full_refund {
+        lock_statement(&mut tx, payment.statement_id).await?;
+        let changed = sqlx::query(
+            "UPDATE billing_payments SET status = 'refunded', raw_notify = $2
+             WHERE id = $1 AND status = 'succeeded'",
+        )
+        .bind(payment.id)
+        .bind(&event.data)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Ok(());
+        }
+        // Legacy bills may have more than one receipt. Reverse only this receipt.
         sqlx::query(
-            "UPDATE billing_payments SET status = 'refunded', raw_notify = $2 WHERE id = $1",
+            "UPDATE billing_statements SET status = 'refunded',
+             paid_units = GREATEST(0, paid_units - $2), updated_at = NOW() WHERE id = $1",
+        )
+        .bind(payment.statement_id)
+        .bind(payment.amount_units)
+        .execute(&mut *tx)
+        .await?;
+        expire_attempts(&mut tx, payment.statement_id).await?;
+    } else {
+        sqlx::query(
+            "UPDATE billing_payments SET raw_notify = $2 WHERE id = $1 AND status = 'succeeded'",
         )
         .bind(payment.id)
         .bind(event.data.clone())
         .execute(&mut *tx)
         .await?;
-        recompute_statement_status(&mut tx, payment.statement_id).await?;
-    } else {
-        sqlx::query("UPDATE billing_payments SET raw_notify = $2 WHERE id = $1")
-            .bind(payment.id)
-            .bind(event.data.clone())
-            .execute(&mut *tx)
-            .await?;
     }
     tx.commit().await?;
 
@@ -1959,6 +1944,212 @@ async fn handle_return_created(
 mod tests {
     use super::*;
 
+    /// Creates a user registered last month in an isolated migrated database.
+    async fn test_account(db: sqlx::PgPool) -> anyhow::Result<(AppState, Uuid, NaiveDate)> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let config = toml::from_str("[database]\nurl = ''\n[security]\nmaster_key_hex = ''")?;
+        let state = AppState::new(
+            db,
+            config,
+            [0; 32],
+            chrono_tz::Asia::Shanghai,
+            reqwest::Client::new(),
+        );
+        let user = Uuid::new_v4();
+        let month = month_for_timestamp(Utc::now(), state.stats_tz);
+        let past = previous_month(month);
+        let (start, _) = month_utc_bounds(past, state.stats_tz);
+        sqlx::query(
+            "INSERT INTO users (id, oidc_subject, display_name, proxy_username, proxy_uuid,
+             proxy_password, sub_token, created_at) VALUES ($1, 'test', 'test', 'test', $1, 'test', 'test', $2)",
+        ).bind(user).bind(start).execute(&state.db).await?;
+        Ok((state, user, past))
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires a PostgreSQL DATABASE_URL with permission to create test databases"]
+    async fn legacy_receipts_and_refunds(db: sqlx::PgPool) -> anyhow::Result<()> {
+        let (state, user, past) = test_account(db).await?;
+        let bill = ensure_statement(&state, user, past).await?;
+        sqlx::query(
+            "UPDATE billing_statements SET status = 'pending', total_units = 123456,
+                     paid_units = 23456, closed_at = NULL WHERE id = $1",
+        )
+        .bind(bill.id)
+        .execute(&state.db)
+        .await?;
+        sqlx::query("INSERT INTO billing_payments (id, statement_id, user_id, provider, out_trade_no,
+                     amount_units, status, expires_at) VALUES
+                     (gen_random_uuid(), $1, $2, 'manual', 'old', 23456, 'succeeded', NOW()),
+                     (gen_random_uuid(), $1, $2, 'fastspring', 'order', 100000, 'pending', NOW()+INTERVAL '1 day')")
+            .bind(bill.id).bind(user).execute(&state.db).await?;
+        run_billing_tick(&state).await?;
+        let detail = get_user_statement(&state, user, bill.id).await?;
+        assert_eq!(to_units(detail.statement.amount_due), 100_000);
+        assert!(
+            admin_void_statement(&state, user, bill.id, None)
+                .await
+                .is_err()
+        );
+        let manual = create_checkout(&state, user, bill.id, "manual").await?;
+        assert_eq!(to_units(manual.payment.amount), 100_000);
+        let mut config = BillingPaymentSettings::default();
+        config.fastspring.product_path = "bill".to_owned();
+        let mut order = WebhookEvent {
+            id: "test".to_owned(),
+            event_type: "order.completed".to_owned(),
+            live: false,
+            data: json!({"id": "fs-1", "tags": {"ag_out_trade_no": "order"}, "items": [{"product": "bill"}],
+                         "currency": "CNY", "subtotal": 10.0, "total": 10.0}),
+        };
+        handle_order_completed(&state, &config, &order).await?;
+        assert_eq!(
+            load_statement_by_id(&state, bill.id).await?.paid_units,
+            23_456
+        );
+        order.live = true;
+        config.fastspring.live = true;
+        order.data["subtotal"] = json!(5.0);
+        order.data["total"] = json!(5.0);
+        handle_order_completed(&state, &config, &order).await?;
+        assert_eq!(
+            load_statement_by_id(&state, bill.id).await?.paid_units,
+            23_456
+        );
+        order.data["subtotal"] = json!(10.0);
+        order.data["total"] = json!(10.0);
+        order.id = "completed".to_owned();
+        assert!(process_webhook_event(&state, &config, &order).await?);
+        assert!(!process_webhook_event(&state, &config, &order).await?);
+        let paid = load_statement_by_id(&state, bill.id).await?;
+        assert_eq!(paid.status, "paid");
+        assert_eq!(paid.paid_units, 123_456);
+        assert!(
+            admin_confirm_payment(&state, user, manual.payment.id)
+                .await
+                .is_err()
+        );
+        let refund = WebhookEvent {
+            id: "refund".to_owned(),
+            event_type: "return.created".to_owned(),
+            live: true,
+            data: json!({"original": {"id": "fs-1", "total": 10.0}, "totalReturn": 10.0}),
+        };
+        handle_return_created(&state, &config, &refund).await?;
+        handle_return_created(&state, &config, &refund).await?;
+        let refunded = load_statement_by_id(&state, bill.id).await?;
+        assert_eq!(refunded.paid_units, 23_456);
+        assert_eq!(refunded.status, "refunded");
+        assert!(
+            admin_confirm_payment(&state, user, manual.payment.id)
+                .await
+                .is_err()
+        );
+        let settled = admin_record_payment(&state, user, bill.id, None).await?;
+        assert_eq!(settled.statement.status, "paid");
+        assert_eq!(to_units(settled.statement.amount_due), 0);
+        assert_eq!(
+            settled
+                .payments
+                .iter()
+                .filter(|p| p.status == "succeeded")
+                .map(|p| to_units(p.amount))
+                .sum::<i64>(),
+            123_456
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires a PostgreSQL DATABASE_URL with permission to create test databases"]
+    async fn rollover_and_manual_settlement(db: sqlx::PgPool) -> anyhow::Result<()> {
+        let (state, user, past) = test_account(db).await?;
+        let month = next_month(past);
+        let (start, _) = month_utc_bounds(past, state.stats_tz);
+        let node = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO nodes (id, name, host, hmac_secret_enc, tls_profile, price_per_gb)
+             VALUES ($1, 'test', 'localhost', '', '{}', 2.0)",
+        )
+        .bind(node)
+        .execute(&state.db)
+        .await?;
+        sqlx::query("INSERT INTO user_node_grants (user_id, node_id) VALUES ($1, $2)")
+            .bind(user)
+            .bind(node)
+            .execute(&state.db)
+            .await?;
+        for period in [past, month] {
+            sqlx::query("INSERT INTO user_monthly_traffic (stat_month, user_id, uplink_bytes) VALUES ($1, $2, 1000000000)")
+                .bind(period).bind(user).execute(&state.db).await?;
+            sqlx::query("INSERT INTO user_node_monthly_traffic (stat_month, user_id, node_id, uplink_bytes) VALUES ($1, $2, $3, 1000000000)")
+                .bind(period).bind(user).bind(node).execute(&state.db).await?;
+        }
+        let live = ensure_statement(&state, user, month).await?;
+        assert!(
+            create_checkout(&state, user, live.id, "manual")
+                .await
+                .is_err()
+        );
+        assert!(
+            create_checkout(&state, user, live.id, "fastspring")
+                .await
+                .is_err()
+        );
+        assert!(
+            admin_record_payment(&state, user, live.id, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            admin_void_statement(&state, user, live.id, None)
+                .await
+                .is_err()
+        );
+        let bill = ensure_statement(&state, user, past).await?;
+        assert!(bill.closed_at.is_some());
+        // Simulate a stale preview from the previous month and a close marker already advanced.
+        sqlx::query("UPDATE billing_statements SET issued_at = $2, closed_at = NULL, total_units = 1 WHERE id = $1")
+            .bind(bill.id).bind(start).execute(&state.db).await?;
+        save_closed_through(&state, past).await?;
+        run_billing_tick(&state).await?;
+        let list = list_user_statements(&state, user).await?;
+        assert_eq!(to_units(list.outstanding_total), 20_000);
+        let (manual, repeated) = tokio::try_join!(
+            create_checkout(&state, user, bill.id, "manual"),
+            create_checkout(&state, user, bill.id, "manual"),
+        )?;
+        assert_eq!(manual.payment.id, repeated.payment.id);
+        assert_eq!(to_units(manual.payment.amount), 20_000);
+        let (first, second) = tokio::join!(
+            admin_record_payment(&state, user, bill.id, None),
+            admin_record_payment(&state, user, bill.id, None),
+        );
+        assert_ne!(first.is_ok(), second.is_ok());
+        let paid = get_user_statement(&state, user, bill.id).await?;
+        assert_eq!(paid.statement.status, "paid");
+        assert_eq!(
+            paid.payments
+                .iter()
+                .filter(|p| p.status == "succeeded")
+                .count(),
+            1
+        );
+        assert_eq!(paid.payments.len(), 1);
+        assert_eq!(paid.payments[0].id, manual.payment.id);
+        assert_eq!(
+            admin_confirm_payment(&state, user, manual.payment.id)
+                .await?
+                .status,
+            "succeeded"
+        );
+        assert_eq!(
+            to_units(list_user_statements(&state, user).await?.outstanding_total),
+            0
+        );
+        Ok(())
+    }
+
     #[test]
     fn due_date_is_the_fifteenth_of_next_month_local_time() {
         let Some(jan) = NaiveDate::from_ymd_opt(2027, 1, 1) else {
@@ -1977,7 +2168,7 @@ mod tests {
     }
 
     #[test]
-    fn statement_dto_marks_live_and_overdue_and_converts_units() {
+    fn only_issued_past_statements_have_a_payable_balance() {
         let Some(month) = NaiveDate::from_ymd_opt(2027, 1, 1) else {
             return;
         };
@@ -1995,9 +2186,27 @@ mod tests {
             issued_at: Utc::now(),
             closed_at: None,
         };
-        let dto = statement_to_dto(&row, month, false);
+        let dto = statement_to_dto(&row, month, true);
         assert!(dto.is_live);
-        assert!(dto.overdue);
+        assert!(!dto.overdue && !dto.pending_payment);
         assert!((dto.total_cost - 1.5).abs() < 1e-9);
+        let next = next_month(month);
+        assert!(row.payable_balance(month).is_err());
+        assert!(row.payable_balance(next).is_err());
+        let mut row = StatementRow {
+            closed_at: Some(Utc::now()),
+            ..row
+        };
+        assert!(row.payable_balance(month).is_err());
+        assert_eq!(row.payable_balance(next).ok(), Some(15_000));
+        assert!(statement_to_dto(&row, next, true).overdue);
+        // Existing receipts remain credited when settling bills from older releases.
+        row.paid_units = 4_999;
+        assert_eq!(row.payable_balance(next).ok(), Some(10_001));
+        row.status = "void".to_owned();
+        assert!(row.payable_balance(next).is_err());
+        row.status = "paid".to_owned();
+        row.paid_units = row.total_units;
+        assert!(row.payable_balance(next).is_err());
     }
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Activity, ChevronsUpDown, LineChart, LogOut, Settings } from 'lucide-react'
+import { Activity, ChevronsUpDown, LineChart, LogOut, ReceiptText, Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AuthUser } from '@/types/api'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -99,6 +99,12 @@ export function NavUser({ user }: NavUserProps) {
                   >
                     <LineChart className="size-4" />
                     <span>{t('nav.dataBoard')}</span>
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/billing" onClick={() => { setOpenMobile(false) }}>
+                    <ReceiptText className="size-4" />
+                    <span>{t('nav.billing')}</span>
                   </Link>
                 </DropdownMenuItem>
                 {user.role === 'admin' && (

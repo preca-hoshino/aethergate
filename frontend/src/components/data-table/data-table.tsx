@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import {
   type ColumnDef,
   type ColumnFiltersState,
@@ -91,15 +91,20 @@ export function DataTable<TData, TValue>({
   const [globalFilter, setGlobalFilter] = useState('')
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
-  const [viewMode, setViewMode] = useState<DataTableViewMode>(() =>
-    readStoredViewMode(viewModeStorageKey, defaultViewMode),
+  // Keep filters and pagination when a responsive table changes its view preference key.
+  const storedMode = useMemo(
+    () => readStoredViewMode(viewModeStorageKey, defaultViewMode),
+    [viewModeStorageKey, defaultViewMode],
   )
+  const [viewModes, setViewModes] = useState<Record<string, DataTableViewMode>>({})
+  const viewKey = viewModeStorageKey ?? ''
+  const viewMode = viewModes[viewKey] ?? storedMode
 
   const supportsCards = Boolean(renderCard)
   const activeViewMode: DataTableViewMode = supportsCards ? viewMode : 'table'
 
   const handleViewModeChange = (nextMode: DataTableViewMode) => {
-    setViewMode(nextMode)
+    setViewModes((modes) => ({ ...modes, [viewKey]: nextMode }))
     if (viewModeStorageKey && typeof window !== 'undefined') {
       try {
         window.localStorage.setItem(viewModeStorageKey, nextMode)

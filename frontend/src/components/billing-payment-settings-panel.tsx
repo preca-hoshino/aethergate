@@ -1,395 +1,417 @@
-import { useEffect, useState } from 'react'
+import { useState, type ComponentProps } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, Save } from 'lucide-react'
+import {
+  Banknote,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  FlaskConical,
+  Globe,
+  Loader2,
+  Save,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api-client'
 import type { BillingPaymentSettings } from '@/types/api'
+import { BillingLoadError } from '@/components/billing/billing-load-error'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 
-interface UpdatePayload {
-  manual_enabled: boolean
-  manual_instructions: string
-  fastspring: {
-    enabled: boolean
-    live: boolean
-    checkout_path: string
-    product_path: string
-    api_username: string
-    api_password?: string
-    clear_api_password: boolean
-    webhook_secret?: string
-    clear_webhook_secret: boolean
-    api_base_url: string
-    default_country: string
-    default_locale: string
-  }
-}
+const settingsKey = ['billing-payment-settings']
 
-/**
- * Admin settings panel for offline manual payments and FastSpring hosted checkout.
- */
 export function BillingPaymentSettingsPanel() {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const [copiedWebhook, setCopiedWebhook] = useState(false)
-
-  const { data, isLoading } = useQuery({
-    queryKey: ['billing-payment-settings'],
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: settingsKey,
     queryFn: () => api.get<BillingPaymentSettings>('/api/v1/settings/billing-payment'),
   })
-
-  const [manualEnabled, setManualEnabled] = useState(true)
-  const [manualInstructions, setManualInstructions] = useState('')
-  const [fsEnabled, setFsEnabled] = useState(false)
-  const [fsLive, setFsLive] = useState(false)
-  const [fsCheckoutPath, setFsCheckoutPath] = useState('')
-  const [fsProductPath, setFsProductPath] = useState('')
-  const [fsApiUsername, setFsApiUsername] = useState('')
-  const [fsApiBaseUrl, setFsApiBaseUrl] = useState('https://api.fastspring.com')
-  const [fsDefaultCountry, setFsDefaultCountry] = useState('')
-  const [fsDefaultLocale, setFsDefaultLocale] = useState('')
-  const [apiPassword, setApiPassword] = useState('')
-  const [webhookSecret, setWebhookSecret] = useState('')
-  const [clearApiPassword, setClearApiPassword] = useState(false)
-  const [clearWebhookSecret, setClearWebhookSecret] = useState(false)
-
-  useEffect(() => {
-    if (!data) return
-    setManualEnabled(data.manual_enabled)
-    setManualInstructions(data.manual_instructions)
-    setFsEnabled(data.fastspring.enabled)
-    setFsLive(data.fastspring.live)
-    setFsCheckoutPath(data.fastspring.checkout_path)
-    setFsProductPath(data.fastspring.product_path)
-    setFsApiUsername(data.fastspring.api_username)
-    setFsApiBaseUrl(data.fastspring.api_base_url)
-    setFsDefaultCountry(data.fastspring.default_country)
-    setFsDefaultLocale(data.fastspring.default_locale)
-    setApiPassword('')
-    setWebhookSecret('')
-    setClearApiPassword(false)
-    setClearWebhookSecret(false)
-  }, [data])
-
-  const saveMutation = useMutation({
-    mutationFn: () => {
-      const payload: UpdatePayload = {
-        manual_enabled: manualEnabled,
-        manual_instructions: manualInstructions,
-        fastspring: {
-          enabled: fsEnabled,
-          live: fsLive,
-          checkout_path: fsCheckoutPath,
-          product_path: fsProductPath,
-          api_username: fsApiUsername,
-          api_password: apiPassword.trim() || undefined,
-          clear_api_password: clearApiPassword,
-          webhook_secret: webhookSecret.trim() || undefined,
-          clear_webhook_secret: clearWebhookSecret,
-          api_base_url: fsApiBaseUrl,
-          default_country: fsDefaultCountry,
-          default_locale: fsDefaultLocale,
-        },
-      }
-      return api.put<undefined>('/api/v1/settings/billing-payment', payload)
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['billing-payment-settings'] })
-      setApiPassword('')
-      setWebhookSecret('')
-      setClearApiPassword(false)
-      setClearWebhookSecret(false)
-      toast.success(t('settings.billingPayment.savedToast'))
-    },
-    onError: (err: Error) => {
-      toast.error(err.message)
-    },
-  })
-
   if (isLoading) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-40 w-full rounded-xl" />
-        <Skeleton className="h-72 w-full rounded-xl" />
+        <Skeleton className="h-44" />
+        <Skeleton className="h-20" />
       </div>
     )
   }
+  if (!data)
+    return (
+      <BillingLoadError
+        retry={() => {
+          void refetch()
+        }}
+      />
+    )
+  return <PaymentForm settings={data} />
+}
 
-  const fastspring = data?.fastspring
-
-  const copyWebhookUrl = () => {
-    if (!data?.webhook_url) return
-    void navigator.clipboard.writeText(data.webhook_url)
-    setCopiedWebhook(true)
-    toast.success(t('common.copied'))
-    window.setTimeout(() => {
-      setCopiedWebhook(false)
-    }, 1800)
-  }
-
+function SettingField({
+  label,
+  name,
+  ...props
+}: ComponentProps<typeof Input> & { label: string; name: string }) {
+  const id = `billing-fs-${name}`
   return (
-    <div className="space-y-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('settings.billingPayment.manual.title')}</CardTitle>
-          <CardDescription>{t('settings.billingPayment.manual.desc')}</CardDescription>
+    <div className="min-w-0 space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        name={name}
+        autoComplete="off"
+        spellCheck={false}
+        className="font-mono md:text-xs"
+        {...props}
+      />
+    </div>
+  )
+}
+
+function TestCheckout() {
+  const { t } = useTranslation()
+  const test = useMutation({
+    mutationFn: () =>
+      api.post<{ id: string; checkout_url: string }>('/api/v1/settings/billing-payment/test', {}),
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+  const id = test.data?.id
+  const result = useQuery({
+    queryKey: ['billing-fastspring-test', id],
+    queryFn: () => api.get<{ received: boolean }>(`/api/v1/settings/billing-payment/test/${id ?? ''}`),
+    enabled: Boolean(id),
+    refetchInterval: ({ state }) =>
+      state.data?.received || Date.now() - test.submittedAt > 600_000 ? false : 5000,
+    refetchOnWindowFocus: 'always',
+  })
+  const label = t('settings.billingPayment.fastspring.testCheckout')
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      {result.data?.received ? (
+        <Badge variant="success">
+          <Check />
+          {t('settings.billingPayment.fastspring.verified')}
+        </Badge>
+      ) : (
+        test.data?.checkout_url.startsWith('https://') && (
+          <Button type="button" variant="outline" size="sm" asChild>
+            <a href={test.data.checkout_url} target="_blank" rel="noopener noreferrer">
+              {t('billing.checkout.openCheckout')} <ExternalLink />
+            </a>
+          </Button>
+        )
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        className="size-8"
+        size="icon"
+        title={label}
+        aria-label={label}
+        disabled={test.isPending}
+        onClick={() => {
+          test.mutate()
+        }}
+      >
+        {test.isPending ? <Loader2 className="motion-safe:animate-spin" /> : <FlaskConical />}
+      </Button>
+    </div>
+  )
+}
+
+function PaymentForm({ settings }: { settings: BillingPaymentSettings }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const fs = settings.fastspring
+  const [manual, setManual] = useState(settings.manual_enabled)
+  const [enabled, setEnabled] = useState(fs.enabled)
+  const [expanded, setExpanded] = useState(fs.enabled)
+  const [live, setLive] = useState(fs.live)
+  const [clearPassword, setClearPassword] = useState(false)
+  const [clearSecret, setClearSecret] = useState(false)
+  const save = useMutation({
+    mutationFn: (form: HTMLFormElement) => {
+      const values = new FormData(form)
+      const field = (name: string) => {
+        const value = values.get(name)
+        return typeof value === 'string' ? value.trim() : ''
+      }
+      return api.put<undefined>('/api/v1/settings/billing-payment', {
+        manual_enabled: manual,
+        manual_instructions: field('manual_instructions'),
+        fastspring: {
+          enabled,
+          live,
+          checkout_path: field('checkout_path'),
+          product_path: field('product_path'),
+          api_username: field('api_username'),
+          api_password: clearPassword ? undefined : field('api_password') || undefined,
+          clear_api_password: clearPassword,
+          webhook_secret: clearSecret ? undefined : field('webhook_secret') || undefined,
+          clear_webhook_secret: clearSecret,
+          api_base_url: field('api_base_url'),
+          default_country: field('default_country'),
+          default_locale: field('default_locale'),
+        },
+      })
+    },
+    onSuccess: async (_, form) => {
+      for (const input of form.querySelectorAll<HTMLInputElement>('input[type="password"]')) input.value = ''
+      setClearPassword(false)
+      setClearSecret(false)
+      toast.success(t('settings.billingPayment.savedToast'))
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: settingsKey }),
+        queryClient.invalidateQueries({ queryKey: ['billing-payment-methods'] }),
+      ])
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+
+  const copyWebhook = async () => {
+    try {
+      await navigator.clipboard.writeText(settings.webhook_url)
+      toast.success(t('common.copied'))
+    } catch {
+      toast.error(t('settings.billingPayment.copyFailed'))
+    }
+  }
+  const secrets = [
+    {
+      name: 'api_password',
+      label: t('settings.billingPayment.fastspring.apiPassword'),
+      saved: fs.api_password_set,
+      clear: clearPassword,
+      setClear: setClearPassword,
+    },
+    {
+      name: 'webhook_secret',
+      label: t('settings.billingPayment.fastspring.webhookSecret'),
+      saved: fs.webhook_secret_set,
+      clear: clearSecret,
+      setClear: setClearSecret,
+    },
+  ]
+  const fsTitle = t('settings.billingPayment.fastspring.title')
+  return (
+    <form
+      className="max-w-3xl space-y-4"
+      autoComplete="off"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!save.isPending) save.mutate(event.currentTarget)
+      }}
+    >
+      <Card className="gap-4 py-5">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 px-5">
+          <Label htmlFor="billing-manual-enabled" className="text-base font-semibold">
+            <Banknote className="size-4" /> {t('settings.billingPayment.manual.title')}
+          </Label>
+          <Switch id="billing-manual-enabled" checked={manual} onCheckedChange={setManual} />
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
-            <Label htmlFor="billing-manual-enabled">{t('settings.billingPayment.manual.enabled')}</Label>
-            <Switch
-              id="billing-manual-enabled"
-              checked={manualEnabled}
-              onCheckedChange={setManualEnabled}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="billing-manual-instructions">
-              {t('settings.billingPayment.manual.instructions')}
-            </Label>
-            <Textarea
-              id="billing-manual-instructions"
-              rows={4}
-              maxLength={4000}
-              value={manualInstructions}
-              onChange={(e) => {
-                setManualInstructions(e.target.value)
-              }}
-              placeholder={t('settings.billingPayment.manual.instructionsPlaceholder')}
-            />
-          </div>
+        <CardContent hidden={!manual} className="space-y-2 px-5">
+          <Label htmlFor="billing-manual-instructions">
+            {t('settings.billingPayment.manual.instructions')}
+          </Label>
+          <Textarea
+            id="billing-manual-instructions"
+            name="manual_instructions"
+            rows={3}
+            maxLength={4000}
+            defaultValue={settings.manual_instructions}
+            className="max-h-56 min-h-24 resize-y"
+            placeholder={t('settings.billingPayment.manual.instructionsPlaceholder')}
+          />
         </CardContent>
       </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex flex-wrap items-center gap-2">
-            <span>{t('settings.billingPayment.fastspring.title')}</span>
-            <Badge variant={fastspring?.configured ? 'success' : 'secondary'}>
-              {fastspring?.configured
-                ? t('settings.billingPayment.fastspring.configured')
-                : t('settings.billingPayment.fastspring.notConfigured')}
-            </Badge>
-          </CardTitle>
-          <CardDescription>{t('settings.billingPayment.fastspring.desc')}</CardDescription>
+      <Card className="gap-5 py-5">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="billing-fs-enabled" className="text-base font-semibold">
+              <Globe className="size-4" /> {fsTitle}
+            </Label>
+            {fs.configured && (
+              <Badge variant="secondary">
+                {t(
+                  fs.live
+                    ? 'settings.billingPayment.fastspring.configured'
+                    : 'settings.billingPayment.fastspring.test',
+                )}
+              </Badge>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-3">
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-8"
+              title={t('settings.billingPayment.fastspring.configure')}
+              aria-label={t('settings.billingPayment.fastspring.configure')}
+              aria-controls="billing-fs-fields"
+              aria-expanded={expanded}
+              onClick={() => {
+                setExpanded(!expanded)
+              }}
+            >
+              <ChevronDown className={expanded ? 'rotate-180' : ''} />
+            </Button>
+            <Switch
+              id="billing-fs-enabled"
+              checked={enabled}
+              onCheckedChange={(value) => {
+                setEnabled(value)
+                if (value) setExpanded(true)
+              }}
+            />
+          </div>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
-              <Label htmlFor="billing-fs-enabled">{t('settings.billingPayment.fastspring.enabled')}</Label>
-              <Switch id="billing-fs-enabled" checked={fsEnabled} onCheckedChange={setFsEnabled} />
-            </div>
-            <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
-              <Label htmlFor="billing-fs-live">{t('settings.billingPayment.fastspring.live')}</Label>
-              <Switch id="billing-fs-live" checked={fsLive} onCheckedChange={setFsLive} />
-            </div>
+        <CardContent
+          id="billing-fs-fields"
+          hidden={!expanded}
+          className="space-y-5 px-5"
+          onInvalidCapture={() => {
+            setExpanded(true)
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-y py-3">
+            <Label htmlFor="billing-fs-mode">{t('settings.billingPayment.fastspring.mode')}</Label>
+            <Select
+              value={live ? 'live' : 'test'}
+              onValueChange={(value) => {
+                setLive(value === 'live')
+              }}
+            >
+              <SelectTrigger id="billing-fs-mode" className="h-8 w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="test">{t('settings.billingPayment.fastspring.test')}</SelectItem>
+                <SelectItem value="live">{t('settings.billingPayment.fastspring.live')}</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
-
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-checkout-path">
-                {t('settings.billingPayment.fastspring.checkoutPath')}
-              </Label>
-              <Input
-                id="billing-fs-checkout-path"
-                value={fsCheckoutPath}
-                onChange={(e) => {
-                  setFsCheckoutPath(e.target.value)
-                }}
-                placeholder={t('settings.billingPayment.fastspring.checkoutPathPlaceholder')}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-product-path">
-                {t('settings.billingPayment.fastspring.productPath')}
-              </Label>
-              <Input
-                id="billing-fs-product-path"
-                value={fsProductPath}
-                onChange={(e) => {
-                  setFsProductPath(e.target.value)
-                }}
-                placeholder={t('settings.billingPayment.fastspring.productPathPlaceholder')}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-api-username">
-                {t('settings.billingPayment.fastspring.apiUsername')}
-              </Label>
-              <Input
-                id="billing-fs-api-username"
-                value={fsApiUsername}
-                onChange={(e) => {
-                  setFsApiUsername(e.target.value)
-                }}
-                placeholder={t('settings.billingPayment.fastspring.apiUsernamePlaceholder')}
-                autoComplete="off"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-api-base">
-                {t('settings.billingPayment.fastspring.apiBaseUrl')}
-              </Label>
-              <Input
-                id="billing-fs-api-base"
-                value={fsApiBaseUrl}
-                onChange={(e) => {
-                  setFsApiBaseUrl(e.target.value)
-                }}
-                placeholder="https://api.fastspring.com"
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-country">
-                {t('settings.billingPayment.fastspring.defaultCountry')}
-              </Label>
-              <Input
-                id="billing-fs-country"
-                value={fsDefaultCountry}
-                maxLength={2}
-                onChange={(e) => {
-                  setFsDefaultCountry(e.target.value)
-                }}
-                placeholder={t('settings.billingPayment.fastspring.defaultCountryPlaceholder')}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-locale">
-                {t('settings.billingPayment.fastspring.defaultLocale')}
-              </Label>
-              <Input
-                id="billing-fs-locale"
-                value={fsDefaultLocale}
-                maxLength={5}
-                onChange={(e) => {
-                  setFsDefaultLocale(e.target.value)
-                }}
-                placeholder={t('settings.billingPayment.fastspring.defaultLocalePlaceholder')}
-                className="font-mono text-xs"
-              />
-            </div>
+          <div className="grid gap-4 @4xl/content:grid-cols-2">
+            <SettingField
+              name="checkout_path"
+              label={t('settings.billingPayment.fastspring.checkoutPath')}
+              placeholder="store-id/checkout-id"
+              maxLength={128}
+              defaultValue={fs.checkout_path}
+              required={enabled}
+            />
+            <SettingField
+              name="product_path"
+              label={t('settings.billingPayment.fastspring.productPath')}
+              placeholder="aethergate-bill"
+              maxLength={128}
+              defaultValue={fs.product_path}
+              required={enabled}
+            />
+            <SettingField
+              name="api_username"
+              label={t('settings.billingPayment.fastspring.apiUsername')}
+              defaultValue={fs.api_username}
+              required={enabled}
+            />
+            <SettingField
+              name="api_base_url"
+              type="url"
+              label={t('settings.billingPayment.fastspring.apiBaseUrl')}
+              placeholder="https://api.fastspring.com"
+              defaultValue={fs.api_base_url}
+            />
+            {secrets.map(({ name, label, saved, clear, setClear }) => (
+              <div key={name} className="space-y-1.5">
+                <SettingField
+                  name={name}
+                  label={label}
+                  type="password"
+                  autoComplete="new-password"
+                  disabled={clear}
+                  required={enabled && !saved}
+                  placeholder={saved && !clear ? t('settings.billingPayment.fastspring.unchanged') : ''}
+                />
+                {saved && (
+                  <label className="text-muted-foreground inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-xs">
+                    <Checkbox
+                      checked={clear}
+                      aria-label={`${t('settings.billingPayment.fastspring.clear')} ${label}`}
+                      onCheckedChange={(checked) => {
+                        setClear(checked === true)
+                      }}
+                    />
+                    {t('settings.billingPayment.fastspring.clear')}
+                  </label>
+                )}
+              </div>
+            ))}
+            <SettingField
+              name="default_country"
+              label={t('settings.billingPayment.fastspring.defaultCountry')}
+              defaultValue={fs.default_country}
+              placeholder="CN"
+              pattern="[a-zA-Z]{2}"
+              maxLength={2}
+            />
+            <SettingField
+              name="default_locale"
+              label={t('settings.billingPayment.fastspring.defaultLocale')}
+              defaultValue={fs.default_locale}
+              placeholder="zh"
+              maxLength={5}
+            />
           </div>
-
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-api-password">
-                {t('settings.billingPayment.fastspring.apiPassword')}
-              </Label>
-              <Input
-                id="billing-fs-api-password"
-                type="password"
-                value={apiPassword}
-                disabled={clearApiPassword}
-                onChange={(e) => {
-                  setApiPassword(e.target.value)
-                }}
-                placeholder={
-                  fastspring?.api_password_set
-                    ? t('settings.billingPayment.fastspring.apiPasswordPlaceholderSet')
-                    : t('settings.billingPayment.fastspring.apiPasswordPlaceholder')
-                }
-                autoComplete="new-password"
-              />
-              {fastspring?.api_password_set && (
-                <label className="text-muted-foreground flex cursor-pointer items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={clearApiPassword}
-                    onCheckedChange={(checked) => {
-                      setClearApiPassword(checked === true)
-                    }}
-                  />
-                  <span>{t('settings.billingPayment.fastspring.clearApiPassword')}</span>
-                </label>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="billing-fs-webhook-secret">
-                {t('settings.billingPayment.fastspring.webhookSecret')}
-              </Label>
-              <Input
-                id="billing-fs-webhook-secret"
-                type="password"
-                value={webhookSecret}
-                disabled={clearWebhookSecret}
-                onChange={(e) => {
-                  setWebhookSecret(e.target.value)
-                }}
-                placeholder={
-                  fastspring?.webhook_secret_set
-                    ? t('settings.billingPayment.fastspring.webhookSecretPlaceholderSet')
-                    : t('settings.billingPayment.fastspring.webhookSecretPlaceholder')
-                }
-                autoComplete="new-password"
-              />
-              {fastspring?.webhook_secret_set && (
-                <label className="text-muted-foreground flex cursor-pointer items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={clearWebhookSecret}
-                    onCheckedChange={(checked) => {
-                      setClearWebhookSecret(checked === true)
-                    }}
-                  />
-                  <span>{t('settings.billingPayment.fastspring.clearWebhookSecret')}</span>
-                </label>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
+          <div className="space-y-2 border-t pt-4">
             <Label htmlFor="billing-fs-webhook-url">
               {t('settings.billingPayment.fastspring.webhookUrl')}
             </Label>
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 gap-2">
               <Input
                 id="billing-fs-webhook-url"
                 readOnly
-                value={data?.webhook_url ?? ''}
-                className="font-mono text-xs"
+                value={settings.webhook_url}
+                className="bg-muted/30 font-mono md:text-xs"
               />
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
-                className="shrink-0"
-                onClick={copyWebhookUrl}
+                size="icon"
+                title={t('common.copy')}
+                aria-label={t('common.copy')}
+                disabled={!settings.webhook_url}
+                onClick={() => {
+                  void copyWebhook()
+                }}
               >
-                {copiedWebhook ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                <span>{t('portal.subscription.copyBtn')}</span>
+                <Copy />
               </Button>
             </div>
-            <p className="text-muted-foreground text-xs">
-              {t('settings.billingPayment.fastspring.webhookUrlHint')}
-            </p>
           </div>
-
         </CardContent>
       </Card>
-
-      <div>
-        <Button
-          type="button"
-          disabled={saveMutation.isPending}
-          onClick={() => {
-            saveMutation.mutate()
-          }}
-        >
-          <Save className="size-4" />
-          <span>{t('settings.billingPayment.saveBtn')}</span>
+      {enabled && (clearSecret || clearPassword) && (
+        <p role="alert" className="text-destructive text-sm">
+          {t('settings.billingPayment.fastspring.disableBeforeClear')}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {expanded && fs.configured && !save.isPending && <TestCheckout />}
+        <Button type="submit" disabled={save.isPending || (enabled && (clearSecret || clearPassword))}>
+          {save.isPending ? <Loader2 className="motion-safe:animate-spin" /> : <Save />}
+          {save.isPending ? t('common.saving') : t('common.save')}
         </Button>
       </div>
-    </div>
+    </form>
   )
 }

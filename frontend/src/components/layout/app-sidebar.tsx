@@ -10,7 +10,7 @@ import {
   Server,
   Settings,
   Users,
-  Wallet,
+  WalletCards,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAppStore } from '@/stores/use-app-store'
@@ -52,7 +52,7 @@ export function AppSidebar({ user }: AppSidebarProps) {
     { title: t('nav.nodeGroups'), to: '/node-groups', icon: Boxes },
     { title: t('nav.rules'), to: '/rules', icon: Route },
     { title: t('nav.users'), to: '/users', icon: Users },
-    { title: t('nav.billingAdmin'), to: '/admin/billing', icon: Wallet },
+    { title: t('nav.billingAdmin'), to: '/admin/billing', icon: WalletCards },
   ]
 
   const systemItems: ReadonlyArray<NavItemConfig> = [

@@ -61,10 +61,11 @@ export function DataTableToolbar<TData>({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-1 flex-wrap items-center gap-2">
+      <div className="flex flex-1 flex-wrap items-center gap-2 max-sm:basis-full max-sm:[&>input]:min-w-36 max-sm:[&>input]:flex-1 @2xl/content:@max-4xl/content:[&>input]:w-[220px]">
         {searchKey ? (
           <Input
             placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
+            aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
             value={(table.getColumn(searchKey)?.getFilterValue() as string | undefined) ?? ''}
             onChange={(event) => {
               table.getColumn(searchKey)?.setFilterValue(event.target.value)
@@ -74,6 +75,7 @@ export function DataTableToolbar<TData>({
         ) : (
           <Input
             placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
+            aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
             value={globalFilterStr}
             onChange={(event) => {
               table.setGlobalFilter(event.target.value)
@@ -111,7 +113,7 @@ export function DataTableToolbar<TData>({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-end max-sm:empty:hidden">
         {extraActions}
 
         {isCardView && enableRowSelection && table.getRowModel().rows.length > 0 && (
@@ -212,6 +214,7 @@ export function DataTableToolbar<TData>({
               }}
               aria-pressed={viewMode === 'table'}
               title={t('table.viewTable')}
+              aria-label={t('table.viewTable')}
               className={cn(
                 'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors',
                 viewMode === 'table'
@@ -229,6 +232,7 @@ export function DataTableToolbar<TData>({
               }}
               aria-pressed={viewMode === 'cards'}
               title={t('table.viewCards')}
+              aria-label={t('table.viewCards')}
               className={cn(
                 'inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors',
                 viewMode === 'cards'

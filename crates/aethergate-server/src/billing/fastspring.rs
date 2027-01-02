@@ -24,10 +24,6 @@ pub const SIGNATURE_HEADER: &str = "x-fs-signature";
 pub struct CreateSessionRequest {
     /// Stable merchant order number stored in `orderTags`.
     pub out_trade_no: String,
-    /// Statement UUID stored in `orderTags`.
-    pub statement_id: String,
-    /// User UUID stored in `orderTags`.
-    pub user_id: String,
     /// Human-readable line item title.
     pub display_name: String,
     /// Amount in integer billing units (0.0001 CNY).
@@ -43,9 +39,16 @@ pub struct CreateSessionRequest {
 pub struct FastSpringSession {
     /// Session identifier.
     pub id: String,
+    /// The actual environment selected by the store.
+    pub live: bool,
+    /// Whether the session can accept a payment.
+    #[serde(rename = "checkoutStatus")]
+    pub checkout_status: Vec<String>,
+    /// The order metadata the provider accepted for the callback.
+    #[serde(rename = "orderTags")]
+    pub order_tags: serde_json::Value,
     /// Active currency code.
-    #[serde(default)]
-    pub currency: Option<String>,
+    pub currency: String,
     /// Session expiry timestamp.
     #[serde(default)]
     pub expires: Option<DateTime<Utc>>,
@@ -154,6 +157,11 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
+/// Round once to a whole CNY cent for the hosted checkout and its webhook.
+pub(super) fn checkout_units(units: i64) -> i64 {
+    units.saturating_add(50) / 100 * 100
+}
+
 /// Creates a `FastSpring` checkout session for a billing statement.
 ///
 /// # Errors
@@ -167,8 +175,11 @@ pub async fn create_checkout_session(
     let password = settings.api_password(&state.master_key)?.ok_or_else(|| {
         AppError::BadRequest("FastSpring API password is not configured".to_owned())
     })?;
-    let amount = super::from_units(req.amount_units);
-    let amount = (amount * 100.0).round() / 100.0;
+    let expected_amount_units = checkout_units(req.amount_units);
+    if expected_amount_units <= 0 {
+        return Err(AppError::BadRequest("amount is below one cent".to_owned()));
+    }
+    let amount = super::from_units(expected_amount_units);
 
     let mut body = json!({
         "live": settings.live,
@@ -176,6 +187,7 @@ pub async fn create_checkout_session(
             "lineItems": [{
                 "productPath": settings.product_path,
                 "quantity": 1,
+                "quantityBehavior": "HIDE",
                 "descriptions": {
                     "display": {
                         "zh": req.display_name,
@@ -189,18 +201,14 @@ pub async fn create_checkout_session(
                 }
             }]
         },
-        "orderTags": {
-            "ag_out_trade_no": req.out_trade_no,
-            "ag_statement_id": req.statement_id,
-            "ag_user_id": req.user_id
-        }
+        "orderTags": { "ag_out_trade_no": req.out_trade_no }
     });
 
     if let Some(email) = req.email.as_deref().filter(|e| !e.trim().is_empty()) {
         body["customer"] = json!({
             "billToContact": {
                 "email": email,
-                "firstName": req.display_name_user
+                "firstName": req.display_name_user.chars().take(50).collect::<String>()
             }
         });
     }
@@ -240,31 +248,61 @@ pub async fn create_checkout_session(
         AppError::BadRequest(format!("invalid FastSpring session response: {err}"))
     })?;
 
+    validate_session(
+        session,
+        expected_amount_units,
+        settings.live,
+        &req.out_trade_no,
+    )
+}
+
+/// Reject mismatched cart totals before handing the hosted URL to the buyer.
+fn validate_session(
+    session: FastSpringSession,
+    expected_amount_units: i64,
+    live: bool,
+    trade_no: &str,
+) -> AppResult<CreatedSession> {
+    if session.live != live
+        || !session
+            .checkout_status
+            .iter()
+            .any(|s| s == "READY_FOR_CHECKOUT")
+        || session.order_tags["ag_out_trade_no"] != trade_no
+    {
+        return Err(AppError::BadRequest(
+            "FastSpring checkout is not ready in the selected environment".to_owned(),
+        ));
+    }
     let checkout_url = session
         .checkout_urls
         .and_then(|urls| urls.webcheckout_url)
-        .ok_or_else(|| {
-            AppError::BadRequest("FastSpring did not return a checkout URL".to_owned())
-        })?;
-
-    let currency = session
-        .currency
-        .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| super::BILLING_CURRENCY.to_owned());
+        .filter(|url| url.starts_with("https://"))
+        .ok_or_else(|| AppError::BadRequest("invalid FastSpring checkout URL".to_owned()))?;
+    let currency = session.currency;
     let net_total = session
         .cart
-        .as_ref()
-        .and_then(|cart| cart.net_total.or(cart.with_tax_net_total))
-        .unwrap_or(amount);
+        .and_then(|cart| cart.net_total.or(cart.with_tax_net_total));
+    if !currency.eq_ignore_ascii_case(super::BILLING_CURRENCY)
+        || net_total.map(super::to_units) != Some(expected_amount_units)
+    {
+        return Err(AppError::BadRequest(
+            "FastSpring cart does not match the statement".to_owned(),
+        ));
+    }
     let expires_at = session
         .expires
         .unwrap_or_else(|| Utc::now() + chrono::Duration::hours(24));
-
+    if expires_at <= Utc::now() {
+        return Err(AppError::BadRequest(
+            "FastSpring checkout has expired".to_owned(),
+        ));
+    }
     Ok(CreatedSession {
         session_id: session.id,
         checkout_url,
         currency,
-        expected_amount_units: super::to_units(net_total),
+        expected_amount_units,
         expires_at,
     })
 }
@@ -329,8 +367,17 @@ pub fn validate_order_amount(
         .get("total")
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(0.0);
-    let covered_units = subtotal.map_or_else(|| super::to_units(total), super::to_units);
-    if covered_units < expected_amount_units {
+    // Tax-inclusive stores quote the total. Other stores add tax at checkout.
+    let covered_units = super::to_units(total);
+    let tax_units = event
+        .data
+        .get("tax")
+        .and_then(serde_json::Value::as_f64)
+        .map_or(0, super::to_units);
+    let matches = covered_units == expected_amount_units
+        || (covered_units.saturating_sub(tax_units) == expected_amount_units
+            && subtotal.map(super::to_units) == Some(expected_amount_units));
+    if expected_amount_units <= 0 || !matches {
         return Err(AppError::BadRequest(format!(
             "FastSpring order amount mismatch: expected {expected_amount_units} units, got {covered_units} units"
         )));
@@ -397,7 +444,32 @@ mod tests {
         assert_eq!(extract_order_id(event).as_deref(), Some("order_123"));
         assert!(validate_order_amount(event, "CNY", 123_400).is_ok());
         assert!(validate_order_amount(event, "CNY", 200_000).is_err());
+        assert!(validate_order_amount(event, "CNY", 100_000).is_err());
         assert!(validate_order_amount(event, "USD", 123_400).is_err());
+    }
+
+    #[test]
+    fn checkout_must_match_the_full_bill_to_the_cent() -> anyhow::Result<()> {
+        let session: FastSpringSession = serde_json::from_value(json!({
+            "id": "session", "currency": "CNY", "cart": {"netTotal": 12.35},
+            "live": false, "checkoutStatus": ["READY_FOR_CHECKOUT"], "orderTags": {"ag_out_trade_no": "TEST"},
+            "checkoutUrls": {"webcheckoutUrl": "https://example.test/checkout"}
+        }))?;
+        assert_eq!(checkout_units(123_449), 123_400);
+        assert_eq!(checkout_units(123_450), 123_500);
+        assert!(validate_session(session.clone(), 123_500, false, "TEST").is_ok());
+        assert!(validate_session(session.clone(), 123_600, false, "TEST").is_err());
+        assert!(validate_session(session.clone(), 123_500, true, "TEST").is_err());
+        assert!(validate_session(session.clone(), 123_500, false, "other").is_err());
+        let mut mismatched = session.clone();
+        mismatched.currency = "USD".to_owned();
+        assert!(validate_session(mismatched, 123_500, false, "TEST").is_err());
+        let expired = FastSpringSession {
+            expires: Some(Utc::now()),
+            ..session
+        };
+        assert!(validate_session(expired, 123_500, false, "TEST").is_err());
+        Ok(())
     }
 
     #[test]

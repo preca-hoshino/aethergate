@@ -444,7 +444,7 @@ export interface PreviewMihomoRulesResponse {
   }>
 }
 
-export type BillingStatementStatus = 'pending' | 'partial' | 'paid' | 'void' | 'refunded'
+export type BillingStatementStatus = 'pending' | 'paid' | 'void' | 'refunded'
 
 export interface BillingStatement {
   id: string
@@ -454,6 +454,7 @@ export interface BillingStatement {
   fixed_fee: number
   total_cost: number
   paid_cost: number
+  amount_due: number
   status: BillingStatementStatus
   due_at: string
   issued_at: string

@@ -118,7 +118,7 @@ impl FastSpringSettings {
     /// Returns whether the provider can be offered to users.
     #[must_use]
     pub fn is_available(&self) -> bool {
-        self.enabled && self.is_configured()
+        self.enabled && self.live && self.is_configured()
     }
 
     /// Decrypts the stored API password, if present.
@@ -478,6 +478,8 @@ mod tests {
         assert!(settings.is_configured());
         assert!(!settings.is_available());
         settings.enabled = true;
+        assert!(!settings.is_available());
+        settings.live = true;
         assert!(settings.is_available());
     }
 }

@@ -45,7 +45,7 @@ export function DataTablePagination<TData>({
               table.setPageSize(Number(value))
             }}
           >
-            <SelectTrigger className="h-8 w-[72px]">
+            <SelectTrigger className="h-8 w-[72px]" aria-label={isCardView ? t('table.itemsPerPage') : t('table.rowsPerPage')}>
               <SelectValue placeholder={table.getState().pagination.pageSize} />
             </SelectTrigger>
             <SelectContent side="top">

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { CreditCard, ExternalLink, FileCode2, Info, Palette, RotateCcw, Route, Save, Wrench } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -35,7 +35,11 @@ type SettingsSection = 'general' | 'mihomo' | 'billing' | 'appearance' | 'about'
 export function SettingsPage() {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const [section, setSection] = useState<SettingsSection>('general')
+  const { section = 'general' } = useSearch({ from: '/settings' })
+  const navigate = useNavigate({ from: '/settings' })
+  const setSection = (next: SettingsSection) => {
+    void navigate({ search: next === 'general' ? {} : { section: next } })
+  }
 
   const theme = useAppStore((s) => s.theme)
   const setTheme = useAppStore((s) => s.setTheme)
@@ -139,7 +143,7 @@ export function SettingsPage() {
                 setSection(v as SettingsSection)
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('settings.title')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -160,6 +164,7 @@ export function SettingsPage() {
                 <Button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   variant="ghost"
                   className={cn(
                     'justify-start',
