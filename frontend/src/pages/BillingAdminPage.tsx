@@ -185,7 +185,7 @@ export function BillingAdminPage() {
           <UserSummaryCell
             displayName={row.original.display_name}
             email={row.original.email}
-            avatarUrl={null}
+            avatarUrl={row.original.avatar_url}
           />
         ),
       },

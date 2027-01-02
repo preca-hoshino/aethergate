@@ -213,6 +213,8 @@ pub struct AdminStatementDto {
     pub display_name: String,
     /// Owner email.
     pub email: Option<String>,
+    /// Owner avatar URL.
+    pub avatar_url: Option<String>,
     /// Owner proxy username.
     pub proxy_username: String,
 }
@@ -279,6 +281,8 @@ struct AdminStatementRow {
     display_name: String,
     /// Owner email.
     email: Option<String>,
+    /// Owner avatar URL.
+    avatar_url: Option<String>,
     /// Owner proxy username.
     proxy_username: String,
     /// Whether an unexpired pending payment exists.
@@ -1072,7 +1076,7 @@ pub async fn admin_list_statements(
         SELECT
             s.id, s.user_id, s.stat_month, s.currency, s.traffic_units, s.fixed_units,
             s.total_units, s.paid_units, s.status, s.due_at, s.issued_at, s.closed_at,
-            u.display_name, u.email, u.proxy_username,
+            u.display_name, u.email, u.avatar_url, u.proxy_username,
             EXISTS (
                 SELECT 1 FROM billing_payments p
                 WHERE p.statement_id = s.id
@@ -1117,6 +1121,7 @@ pub async fn admin_list_statements(
                 user_id: row.user_id,
                 display_name: row.display_name,
                 email: row.email,
+                avatar_url: row.avatar_url,
                 proxy_username: row.proxy_username,
             }
         })

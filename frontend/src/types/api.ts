@@ -526,6 +526,7 @@ export interface AdminBillingStatement extends BillingStatement {
   user_id: string
   display_name: string
   email: string | null
+  avatar_url: string | null
   proxy_username: string
 }
 
