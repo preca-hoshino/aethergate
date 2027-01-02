@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { CalendarRange, CheckCircle2, Coins, RefreshCw, Wallet } from 'lucide-react'
-import { Link } from '@tanstack/react-router'
+import { CalendarRange, CheckCircle2, Coins, Wallet } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/lib/api-client'
 import { formatStatMonth, isStatementPayable } from '@/lib/billing'
 import { formatCurrencyAmount, formatDateTime } from '@/lib/formatters'
 import type { BillingList, BillingStatement } from '@/types/api'
+import { CheckoutDialog } from '@/components/billing/checkout-dialog'
 import { StatementDetailSheet } from '@/components/billing/statement-detail-sheet'
 import { StatementStatusBadges } from '@/components/billing/statement-status-badge'
 import { CurrencyCode } from '@/components/currency-code'
@@ -20,8 +20,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 export function BillingPage() {
   const { t, i18n } = useTranslation()
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [checkoutId, setCheckoutId] = useState<string | null>(null)
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['billing-statements'],
     queryFn: () => api.get<BillingList>('/api/v1/billing/statements'),
     refetchInterval: 30_000,
@@ -119,10 +120,15 @@ export function BillingPage() {
                 {t('billing.actions.details')}
               </Button>
               {payable && (
-                <Button asChild size="sm" className="h-7 px-2.5 text-xs">
-                  <Link to="/billing/$statementId/pay" params={{ statementId: statement.id }}>
-                    {t('billing.actions.pay')}
-                  </Link>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => {
+                    setCheckoutId(statement.id)
+                  }}
+                >
+                  {t('billing.actions.pay')}
                 </Button>
               )}
             </div>
@@ -167,23 +173,9 @@ export function BillingPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t('billing.title')}</h1>
-          <p className="text-muted-foreground text-sm">{t('billing.subtitle')}</p>
-        </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={isFetching}
-          onClick={() => {
-            void refetch()
-          }}
-        >
-          <RefreshCw className={isFetching ? 'size-3.5 animate-spin' : 'size-3.5'} />
-          <span>{t('billing.refresh')}</span>
-        </Button>
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">{t('billing.title')}</h1>
+        <p className="text-muted-foreground text-sm">{t('billing.subtitle')}</p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -217,9 +209,6 @@ export function BillingPage() {
               </span>
               <CurrencyCode currency={currency} className="text-muted-foreground text-xs font-medium" />
             </div>
-            <p className="text-muted-foreground mt-1 text-xs">
-              {t('billing.kpi.monthsCount', { count: statements.length })}
-            </p>
           </CardContent>
         </Card>
 
@@ -251,11 +240,11 @@ export function BillingPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tabular-nums">{statements.length}</div>
-            <p className="text-muted-foreground mt-1 text-xs">
-              {t('billing.kpi.registrationSince', {
-                month: data?.registration_month ? formatStatMonth(data.registration_month) : '—',
-              })}
-            </p>
+            {data?.registration_month && (
+              <p className="text-muted-foreground mt-1 text-xs tabular-nums">
+                {t('billing.kpi.since', { month: formatStatMonth(data.registration_month) })}
+              </p>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -317,10 +306,15 @@ export function BillingPage() {
                   {t('billing.actions.details')}
                 </Button>
                 {payable && (
-                  <Button asChild size="sm" className="h-8">
-                    <Link to="/billing/$statementId/pay" params={{ statementId: statement.id }}>
-                      {t('billing.actions.pay')}
-                    </Link>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8"
+                    onClick={() => {
+                      setCheckoutId(statement.id)
+                    }}
+                  >
+                    {t('billing.actions.pay')}
                   </Button>
                 )}
               </CardFooter>
@@ -333,6 +327,16 @@ export function BillingPage() {
         statementId={detailId}
         onOpenChange={(open) => {
           if (!open) setDetailId(null)
+        }}
+        onPay={(id) => {
+          setCheckoutId(id)
+        }}
+      />
+
+      <CheckoutDialog
+        statementId={checkoutId}
+        onOpenChange={(open) => {
+          if (!open) setCheckoutId(null)
         }}
       />
     </div>

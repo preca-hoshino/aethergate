@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import { ArrowRight, CreditCard, ReceiptText } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -25,6 +24,7 @@ interface StatementDetailSheetProps {
   statementId: string | null
   onOpenChange: (open: boolean) => void
   adminMode?: boolean
+  onPay?: (statementId: string) => void
 }
 
 /**
@@ -34,6 +34,7 @@ export function StatementDetailSheet({
   statementId,
   onOpenChange,
   adminMode = false,
+  onPay,
 }: StatementDetailSheetProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
@@ -245,9 +246,7 @@ export function StatementDetailSheet({
                           </div>
                           <div className="text-muted-foreground font-mono text-[11px]">{payment.out_trade_no}</div>
                           <div className="text-muted-foreground text-[11px]">
-                            {payment.paid_at
-                              ? t('billing.detail.paidAt') + ': ' + formatDateTime(payment.paid_at, i18n.language)
-                              : t('billing.detail.createdAt') + ': ' + formatDateTime(payment.created_at, i18n.language)}
+                            {formatDateTime(payment.paid_at ?? payment.created_at, i18n.language)}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
@@ -287,13 +286,17 @@ export function StatementDetailSheet({
           >
             {t('common.close')}
           </Button>
-          {statement && isStatementPayable(statement) && (
-            <Button asChild>
-              <Link to="/billing/$statementId/pay" params={{ statementId: statement.id }}>
-                <CreditCard className="size-4" />
-                <span>{t('billing.actions.pay')}</span>
-                <ArrowRight className="size-3.5" />
-              </Link>
+          {statement && !adminMode && onPay && isStatementPayable(statement) && (
+            <Button
+              type="button"
+              onClick={() => {
+                onOpenChange(false)
+                onPay(statement.id)
+              }}
+            >
+              <CreditCard className="size-4" />
+              <span>{t('billing.actions.pay')}</span>
+              <ArrowRight className="size-3.5" />
             </Button>
           )}
         </SheetFooter>

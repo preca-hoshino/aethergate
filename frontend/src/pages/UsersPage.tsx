@@ -993,7 +993,7 @@ export function UsersPage() {
             >
               {t('common.cancel')}
             </Button>
-            {editTarget && (
+            {editTarget && editTarget.proxy_enabled && (
               <Button asChild variant="ghost" className="sm:me-auto">
                 <Link to="/admin/billing" search={{ userId: editTarget.id }}>
                   <ReceiptText className="size-4" />

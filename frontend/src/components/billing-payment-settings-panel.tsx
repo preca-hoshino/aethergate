@@ -130,7 +130,7 @@ export function BillingPaymentSettingsPanel() {
     if (!data?.webhook_url) return
     void navigator.clipboard.writeText(data.webhook_url)
     setCopiedWebhook(true)
-    toast.success(t('settings.billingPayment.fastspring.copiedWebhookUrl'))
+    toast.success(t('common.copied'))
     window.setTimeout(() => {
       setCopiedWebhook(false)
     }, 1800)
@@ -145,12 +145,7 @@ export function BillingPaymentSettingsPanel() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
-            <div>
-              <Label htmlFor="billing-manual-enabled">{t('settings.billingPayment.manual.enabled')}</Label>
-              <p className="text-muted-foreground mt-1 text-xs">
-                {t('settings.billingPayment.manual.enabledHint')}
-              </p>
-            </div>
+            <Label htmlFor="billing-manual-enabled">{t('settings.billingPayment.manual.enabled')}</Label>
             <Switch
               id="billing-manual-enabled"
               checked={manualEnabled}
@@ -171,9 +166,6 @@ export function BillingPaymentSettingsPanel() {
               }}
               placeholder={t('settings.billingPayment.manual.instructionsPlaceholder')}
             />
-            <p className="text-muted-foreground text-xs">
-              {t('settings.billingPayment.manual.instructionsHint')}
-            </p>
           </div>
         </CardContent>
       </Card>
@@ -193,23 +185,11 @@ export function BillingPaymentSettingsPanel() {
         <CardContent className="space-y-4">
           <div className="grid gap-3 md:grid-cols-2">
             <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
-              <div>
-                <Label htmlFor="billing-fs-enabled">
-                  {t('settings.billingPayment.fastspring.enabled')}
-                </Label>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {t('settings.billingPayment.fastspring.enabledHint')}
-                </p>
-              </div>
+              <Label htmlFor="billing-fs-enabled">{t('settings.billingPayment.fastspring.enabled')}</Label>
               <Switch id="billing-fs-enabled" checked={fsEnabled} onCheckedChange={setFsEnabled} />
             </div>
             <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
-              <div>
-                <Label htmlFor="billing-fs-live">{t('settings.billingPayment.fastspring.live')}</Label>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {t('settings.billingPayment.fastspring.liveHint')}
-                </p>
-              </div>
+              <Label htmlFor="billing-fs-live">{t('settings.billingPayment.fastspring.live')}</Label>
               <Switch id="billing-fs-live" checked={fsLive} onCheckedChange={setFsLive} />
             </div>
           </div>
@@ -387,7 +367,7 @@ export function BillingPaymentSettingsPanel() {
                 onClick={copyWebhookUrl}
               >
                 {copiedWebhook ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                <span>{t('settings.billingPayment.fastspring.copyWebhookUrl')}</span>
+                <span>{t('portal.subscription.copyBtn')}</span>
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">

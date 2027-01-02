@@ -3,12 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import {
   Ban,
-  CalendarCog,
   CircleDollarSign,
   Eye,
   MoreVertical,
   Pencil,
   RefreshCw,
+  X,
 } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
@@ -53,12 +53,6 @@ function buildMonthOptions(): string[] {
   return months
 }
 
-function previousMonthLabel(): string {
-  const now = new Date()
-  const d = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-}
-
 export function BillingAdminPage() {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
@@ -90,22 +84,6 @@ export function BillingAdminPage() {
     },
     refetchInterval: 15_000,
     refetchIntervalInBackground: false,
-  })
-
-  const issueMonth = monthFilter === 'all' ? previousMonthLabel() : monthFilter
-
-  const issueMutation = useMutation({
-    mutationFn: (month: string) =>
-      api.post<{ month: string; processed: number }>('/api/v1/billing/admin/statements/issue', {
-        month,
-      }),
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ['billing-admin-statements'] })
-      toast.success(t('billingAdmin.generateSuccess', { count: res.processed, month: res.month.slice(0, 7) }))
-    },
-    onError: (err: Error) => {
-      toast.error(err.message)
-    },
   })
 
   const recordMutation = useMutation({
@@ -374,44 +352,34 @@ export function BillingAdminPage() {
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="icon"
+            title={t('billing.refresh')}
+            aria-label={t('billing.refresh')}
             disabled={isFetching}
             onClick={() => {
               void refetch()
             }}
           >
-            <RefreshCw className={isFetching ? 'size-3.5 animate-spin' : 'size-3.5'} />
-            <span>{t('billing.refresh')}</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={issueMutation.isPending}
-            onClick={() => {
-              issueMutation.mutate(issueMonth)
-            }}
-          >
-            <CalendarCog className="size-3.5" />
-            <span>{t('billingAdmin.generateBtn', { month: issueMonth })}</span>
+            <RefreshCw className={isFetching ? 'size-4 animate-spin' : 'size-4'} />
           </Button>
         </div>
       </div>
 
       {userFilter && (
-        <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs">
-          <span className="text-muted-foreground">
-            {t('billingAdmin.userFilterActive', { name: statements[0]?.display_name ?? userFilter })}
-          </span>
+        <div className="bg-muted/35 flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
+          <span className="font-mono text-xs">{statements[0]?.display_name ?? userFilter}</span>
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-xs"
+            size="icon"
+            className="size-6"
+            title={t('table.clearFilters')}
+            aria-label={t('table.clearFilters')}
             onClick={() => {
               void navigate({ to: '/admin/billing', search: {} })
             }}
           >
-            {t('table.clearFilters')}
+            <X className="size-3.5" />
           </Button>
         </div>
       )}
@@ -450,17 +418,12 @@ export function BillingAdminPage() {
                 ? t('billingAdmin.recordDialog.desc', {
                     name: recordTarget.display_name,
                     month: formatStatMonth(recordTarget.stat_month),
+                    outstanding: formatCurrencyAmount(recordOutstanding),
                   })
                 : ''}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="bg-muted/30 flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
-              <span className="text-muted-foreground">{t('billing.checkout.outstanding')}</span>
-              <span className="font-mono font-semibold tabular-nums">
-                {formatCurrencyAmount(recordOutstanding)} {recordTarget?.currency ?? 'CNY'}
-              </span>
-            </div>
             <div className="space-y-1.5">
               <Label htmlFor="billing-record-amount">{t('billingAdmin.recordDialog.amount')}</Label>
               <Input
@@ -474,11 +437,6 @@ export function BillingAdminPage() {
                 }}
                 className="font-mono text-xs"
               />
-              <p className="text-muted-foreground text-xs">
-                {t('billingAdmin.recordDialog.amountHint', {
-                  outstanding: formatCurrencyAmount(recordOutstanding),
-                })}
-              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="billing-record-note">{t('billingAdmin.recordDialog.note')}</Label>
@@ -536,17 +494,12 @@ export function BillingAdminPage() {
                 ? t('billingAdmin.adjustDialog.desc', {
                     name: adjustTarget.display_name,
                     month: formatStatMonth(adjustTarget.stat_month),
+                    paid: formatCurrencyAmount(adjustTarget.paid_cost),
                   })
                 : ''}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="bg-muted/30 flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
-              <span className="text-muted-foreground">{t('billing.detail.paid')}</span>
-              <span className="font-mono font-semibold tabular-nums">
-                {formatCurrencyAmount(adjustTarget?.paid_cost ?? 0)} {adjustTarget?.currency ?? 'CNY'}
-              </span>
-            </div>
             <div className="space-y-1.5">
               <Label htmlFor="billing-adjust-amount">{t('billingAdmin.adjustDialog.amount')}</Label>
               <Input
@@ -560,11 +513,6 @@ export function BillingAdminPage() {
                 }}
                 className="font-mono text-xs"
               />
-              <p className="text-muted-foreground text-xs">
-                {t('billingAdmin.adjustDialog.amountHint', {
-                  paid: formatCurrencyAmount(adjustTarget?.paid_cost ?? 0),
-                })}
-              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="billing-adjust-note">{t('billingAdmin.adjustDialog.note')}</Label>
